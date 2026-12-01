@@ -4,9 +4,12 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:provider/provider.dart';
 
 import '../../../core/widgets/forced_landscape.dart';
 import '../../../core/widgets/swipe_to_pop.dart';
+import '../../../services/video_service.dart';
+import 'widgets/player_controls.dart';
 
 class PlayerPageArgs {
   final String path;
@@ -39,19 +42,25 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   Future<void> _init() async {
-    final file = File(widget.args.path);
-    if (!await file.exists()) {
-      setState(() => _isError = true);
-      return;
-    }
+    VideoPlayerController? controller;
     try {
-      final c = VideoPlayerController.file(file);
-      await c.initialize();
-      await c.setLooping(false);
-      setState(() => _controller = c);
-      await c.play();
+      controller = await context.read<VideoService>().createPlayer(
+        widget.args.path,
+      );
+      if (!mounted) {
+        await controller.dispose();
+        return;
+      }
+      setState(() => _controller = controller);
+      await controller.play();
     } catch (_) {
-      setState(() => _isError = true);
+      if (mounted) {
+        setState(() {
+          _controller = null;
+          _isError = true;
+        });
+        await controller?.dispose();
+      }
     }
   }
 
@@ -104,12 +113,20 @@ class _PlayerPageState extends State<PlayerPage> {
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Icon(Icons.warning_rounded, size: 64, color: Colors.red[300]),
+                        Icon(
+                          Icons.warning_rounded,
+                          size: 64,
+                          color: Colors.red[300],
+                        ),
                         const SizedBox(height: 16),
                         const Text(
                           'Video konumda yok',
                           textAlign: TextAlign.center,
-                          style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w500),
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 18,
+                            fontWeight: FontWeight.w500,
+                          ),
                         ),
                         const SizedBox(height: 8),
                         const Text(
@@ -118,7 +135,11 @@ class _PlayerPageState extends State<PlayerPage> {
                           style: TextStyle(color: Colors.white70, fontSize: 14),
                         ),
                         const SizedBox(height: 24),
-                        ElevatedButton.icon(onPressed: () => Navigator.of(context).pop(), icon: const Icon(Icons.arrow_back), label: const Text('Go back')),
+                        ElevatedButton.icon(
+                          onPressed: () => Navigator.of(context).pop(),
+                          icon: const Icon(Icons.arrow_back),
+                          label: const Text('Go back'),
+                        ),
                       ],
                     ),
                   )
@@ -136,7 +157,11 @@ class _PlayerPageState extends State<PlayerPage> {
                                 borderRadius: BorderRadius.circular(20.0),
                                 child: FittedBox(
                                   fit: BoxFit.cover, // fill screen, preserve aspect ratio
-                                  child: SizedBox(width: _controller!.value.size.width, height: _controller!.value.size.height, child: VideoPlayer(_controller!)),
+                                  child: SizedBox(
+                                    width: _controller!.value.size.width,
+                                    height: _controller!.value.size.height,
+                                    child: VideoPlayer(_controller!),
+                                  ),
                                 ),
                               ),
                             ),
@@ -167,7 +192,12 @@ class _PlayerPageState extends State<PlayerPage> {
                                           color: Colors.white,
                                           fontSize: 32,
                                           fontWeight: FontWeight.bold,
-                                          shadows: [Shadow(blurRadius: 8, color: Colors.black)],
+                                          shadows: [
+                                            Shadow(
+                                              blurRadius: 8,
+                                              color: Colors.black,
+                                            ),
+                                          ],
                                         ),
                                       ),
                                     )
@@ -188,12 +218,21 @@ class _PlayerPageState extends State<PlayerPage> {
                                   color: Colors.transparent,
                                   shape: const CircleBorder(),
                                   child: IconButton(
-                                    icon: const Icon(Icons.replay_10, color: Colors.white),
+                                    icon: const Icon(
+                                      Icons.replay_10,
+                                      color: Colors.white,
+                                    ),
                                     iconSize: 40,
                                     onPressed: () async {
-                                      final current = _controller!.value.position;
-                                      final target = current - const Duration(seconds: 10);
-                                      await _controller!.seekTo(target < Duration.zero ? Duration.zero : target);
+                                      final current =
+                                          _controller!.value.position;
+                                      final target =
+                                          current - const Duration(seconds: 10);
+                                      await _controller!.seekTo(
+                                        target < Duration.zero
+                                            ? Duration.zero
+                                            : target,
+                                      );
                                       _showControlsTemporarily();
                                     },
                                   ),
@@ -203,23 +242,29 @@ class _PlayerPageState extends State<PlayerPage> {
                                 Material(
                                   color: Colors.transparent,
                                   shape: const CircleBorder(),
-                                  child: ValueListenableBuilder<VideoPlayerValue>(
-                                    valueListenable: _controller!,
-                                    builder: (context, value, child) {
-                                      return IconButton(
-                                        icon: Icon(value.isPlaying ? Icons.pause : Icons.play_arrow, color: Colors.white),
-                                        iconSize: 56,
-                                        onPressed: () async {
-                                          if (value.isPlaying) {
-                                            await _controller!.pause();
-                                          } else {
-                                            await _controller!.play();
-                                          }
-                                          _showControlsTemporarily();
+                                  child:
+                                      ValueListenableBuilder<VideoPlayerValue>(
+                                        valueListenable: _controller!,
+                                        builder: (context, value, child) {
+                                          return IconButton(
+                                            icon: Icon(
+                                              value.isPlaying
+                                                  ? Icons.pause
+                                                  : Icons.play_arrow,
+                                              color: Colors.white,
+                                            ),
+                                            iconSize: 56,
+                                            onPressed: () async {
+                                              if (value.isPlaying) {
+                                                await _controller!.pause();
+                                              } else {
+                                                await _controller!.play();
+                                              }
+                                              _showControlsTemporarily();
+                                            },
+                                          );
                                         },
-                                      );
-                                    },
-                                  ),
+                                      ),
                                 ),
                                 const SizedBox(width: 24),
                                 // 10 seconds forward
@@ -227,13 +272,21 @@ class _PlayerPageState extends State<PlayerPage> {
                                   color: Colors.transparent,
                                   shape: const CircleBorder(),
                                   child: IconButton(
-                                    icon: const Icon(Icons.forward_10, color: Colors.white),
+                                    icon: const Icon(
+                                      Icons.forward_10,
+                                      color: Colors.white,
+                                    ),
                                     iconSize: 40,
                                     onPressed: () async {
-                                      final current = _controller!.value.position;
-                                      final duration = _controller!.value.duration;
-                                      final target = current + const Duration(seconds: 10);
-                                      await _controller!.seekTo(target > duration ? duration : target);
+                                      final current =
+                                          _controller!.value.position;
+                                      final duration =
+                                          _controller!.value.duration;
+                                      final target =
+                                          current + const Duration(seconds: 10);
+                                      await _controller!.seekTo(
+                                        target > duration ? duration : target,
+                                      );
                                       _showControlsTemporarily();
                                     },
                                   ),
@@ -259,17 +312,28 @@ class _PlayerPageState extends State<PlayerPage> {
                                       title,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(color: Colors.white70, fontSize: 16),
+                                      style: const TextStyle(
+                                        color: Colors.white70,
+                                        fontSize: 16,
+                                      ),
                                     ),
                                   ),
                                   Material(
                                     color: Colors.black45,
                                     shape: const CircleBorder(),
                                     child: IconButton(
-                                      icon: const Icon(Icons.share, color: Colors.white),
+                                      icon: const Icon(
+                                        Icons.share,
+                                        color: Colors.white,
+                                      ),
                                       onPressed: () async {
                                         final file = File(widget.args.path);
-                                        await SharePlus.instance.share(ShareParams(files: [XFile(file.path)], text: title));
+                                        await SharePlus.instance.share(
+                                          ShareParams(
+                                            files: [XFile(file.path)],
+                                            text: title,
+                                          ),
+                                        );
                                       },
                                     ),
                                   ),
@@ -286,7 +350,10 @@ class _PlayerPageState extends State<PlayerPage> {
                           child: AnimatedOpacity(
                             opacity: _showControls ? 1.0 : 0.0,
                             duration: const Duration(milliseconds: 200),
-                            child: _Controls(controller: _controller!, onInteraction: _showControlsTemporarily),
+                            child: PlayerControls(
+                              controller: _controller!,
+                              onInteraction: _showControlsTemporarily,
+                            ),
                           ),
                         ),
                       ],
@@ -296,104 +363,5 @@ class _PlayerPageState extends State<PlayerPage> {
         ),
       ),
     );
-  }
-}
-
-class _Controls extends StatefulWidget {
-  final VideoPlayerController controller;
-  final VoidCallback onInteraction;
-  const _Controls({required this.controller, required this.onInteraction});
-
-  @override
-  State<_Controls> createState() => _ControlsState();
-}
-
-class _ControlsState extends State<_Controls> {
-  double _sliderValue = 0;
-  bool _seeking = false;
-  bool _wasPlayingBeforeSeek = false;
-
-  @override
-  void initState() {
-    super.initState();
-    widget.controller.addListener(_onTick);
-  }
-
-  @override
-  void didUpdateWidget(covariant _Controls oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.controller != widget.controller) {
-      oldWidget.controller.removeListener(_onTick);
-      widget.controller.addListener(_onTick);
-    }
-  }
-
-  void _onTick() {
-    if (!mounted || _seeking) return;
-    final pos = widget.controller.value.position;
-    final dur = widget.controller.value.duration;
-    if (dur.inMilliseconds > 0) {
-      setState(() => _sliderValue = pos.inMilliseconds / dur.inMilliseconds);
-    }
-  }
-
-  @override
-  void dispose() {
-    widget.controller.removeListener(_onTick);
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final duration = widget.controller.value.duration;
-    final position = widget.controller.value.position;
-    return SafeArea(
-      top: false,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        color: Colors.transparent, // transparent overlay over video
-        child: Row(
-          children: [
-            Text(_fmt(position), style: const TextStyle(color: Colors.white70)),
-            Expanded(
-              child: Slider(
-                value: _sliderValue.clamp(0, 1),
-                min: 0,
-                max: 1,
-                activeColor: Colors.white,
-                inactiveColor: Colors.white38,
-                onChangeStart: (_) {
-                  setState(() => _seeking = true);
-                  _wasPlayingBeforeSeek = widget.controller.value.isPlaying;
-                  if (_wasPlayingBeforeSeek) {
-                    widget.controller.pause();
-                  }
-                  widget.onInteraction();
-                },
-                onChanged: (v) => setState(() => _sliderValue = v),
-                onChangeEnd: (v) async {
-                  final target = Duration(milliseconds: (duration.inMilliseconds * v).round());
-                  await widget.controller.seekTo(target);
-                  if (_wasPlayingBeforeSeek) {
-                    await widget.controller.play();
-                  }
-                  setState(() => _seeking = false);
-                  widget.onInteraction();
-                },
-              ),
-            ),
-            Text(_fmt(duration), style: const TextStyle(color: Colors.white70)),
-          ],
-        ),
-      ),
-    );
-  }
-
-  String _fmt(Duration d) {
-    String two(int n) => n.toString().padLeft(2, '0');
-    final h = d.inHours;
-    final m = d.inMinutes % 60;
-    final s = d.inSeconds % 60;
-    return h > 0 ? '${two(h)}:${two(m)}:${two(s)}' : '${two(m)}:${two(s)}';
   }
 }

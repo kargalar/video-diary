@@ -5,6 +5,7 @@ import 'package:hive/hive.dart';
 import 'package:video_diary/features/diary/data/diary_repository.dart';
 import 'package:video_diary/features/diary/model/diary_entry.dart';
 import 'package:video_diary/features/diary/recording/recording_consolidator.dart';
+import 'package:video_diary/features/diary/recording/recording_media_reader.dart';
 import 'package:video_diary/features/diary/recording/recording_recovery_service.dart';
 import 'package:video_diary/features/diary/recording/recording_session.dart';
 import 'package:video_diary/features/diary/recording/recording_session_store.dart';

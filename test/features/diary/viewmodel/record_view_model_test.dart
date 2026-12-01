@@ -4,12 +4,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:video_diary/features/diary/recording/permission_gateway.dart';
 import 'package:video_diary/features/diary/recording/recording_consolidator.dart';
 import 'package:video_diary/features/diary/recording/recording_diagnostics.dart';
-import 'package:video_diary/features/diary/recording/recording_recovery_service.dart';
+import 'package:video_diary/features/diary/recording/recording_media_reader.dart';
 import 'package:video_diary/features/diary/recording/recording_session_store.dart';
 import 'package:video_diary/features/diary/recording/video_segment_merger.dart';
 import 'package:video_diary/features/diary/viewmodel/record_state.dart';
 import 'package:video_diary/features/diary/viewmodel/record_view_model.dart';
-import 'package:video_diary/features/settings/data/settings_repository.dart';
 import 'package:video_diary/services/storage_service.dart';
 import 'package:video_diary/services/video_service.dart';
 
@@ -32,7 +31,6 @@ void main() {
     );
     viewModel = RecordViewModel(
       VideoService(),
-      SettingsRepository(),
       storage,
       sessionStore: store,
       consolidator: consolidator,

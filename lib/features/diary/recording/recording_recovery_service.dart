@@ -3,23 +3,9 @@ import 'dart:io';
 import '../data/diary_repository.dart';
 import '../model/diary_entry.dart';
 import 'recording_consolidator.dart';
+import 'recording_media_reader.dart';
 import 'recording_session.dart';
 import 'recording_session_store.dart';
-
-typedef RecordingMediaProbe =
-    Future<RecordingMediaMetadata> Function(String videoPath);
-
-class RecordingMediaMetadata {
-  const RecordingMediaMetadata({
-    required this.thumbnailPath,
-    required this.durationMs,
-    required this.fileBytes,
-  });
-
-  final String? thumbnailPath;
-  final int durationMs;
-  final int fileBytes;
-}
 
 class RecordingRecoveryReport {
   RecordingRecoveryReport({

@@ -1,12 +1,15 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:path/path.dart' as p;
+
 import 'recording_session.dart';
 
 typedef RecordingRootProvider = Future<Directory> Function();
 
 /// Stores recording session manifests in the app’s private storage.
 class RecordingSessionStore {
+  static const folderName = 'recording_sessions';
   RecordingSessionStore({required this._rootProvider});
 
   static const _manifestName = 'session.json';
@@ -19,9 +22,9 @@ class RecordingSessionStore {
     await sessionDirectory.create(recursive: true);
 
     final temporaryFile = File(
-      _join(sessionDirectory.path, _temporaryManifestName),
+      p.join(sessionDirectory.path, _temporaryManifestName),
     );
-    final manifestFile = File(_join(sessionDirectory.path, _manifestName));
+    final manifestFile = File(p.join(sessionDirectory.path, _manifestName));
     if (await temporaryFile.exists()) {
       await temporaryFile.delete();
     }
@@ -35,7 +38,7 @@ class RecordingSessionStore {
 
   Future<RecordingSession?> load(String sessionId) async {
     final sessionDirectory = await _sessionDirectory(sessionId);
-    return _loadManifest(File(_join(sessionDirectory.path, _manifestName)));
+    return _loadManifest(File(p.join(sessionDirectory.path, _manifestName)));
   }
 
   Future<List<RecordingSession>> loadAll() async {
@@ -46,7 +49,7 @@ class RecordingSessionStore {
     await for (final entity in root.list(followLinks: false)) {
       if (entity is! Directory) continue;
       final session = await _loadManifest(
-        File(_join(entity.path, _manifestName)),
+        File(p.join(entity.path, _manifestName)),
       );
       if (session != null) sessions.add(session);
     }
@@ -77,7 +80,7 @@ class RecordingSessionStore {
   Future<Directory> _sessionDirectory(String sessionId) async {
     _validateSessionId(sessionId);
     final root = await _rootProvider();
-    return Directory(_join(root.path, sessionId));
+    return Directory(p.join(root.path, sessionId));
   }
 }
 
@@ -94,6 +97,3 @@ void _validateSessionId(String sessionId) {
     );
   }
 }
-
-String _join(String parent, String child) =>
-    '$parent${Platform.pathSeparator}$child';

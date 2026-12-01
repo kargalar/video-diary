@@ -3,17 +3,16 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:video_thumbnail/video_thumbnail.dart' as vt;
+import 'package:path/path.dart' as p;
 
 import '../../../services/storage_service.dart';
 import '../../../services/video_service.dart';
-import '../../settings/data/settings_repository.dart';
 import '../model/diary_entry.dart';
 import '../recording/camera_lens_gateway.dart';
 import '../recording/permission_gateway.dart';
 import '../recording/recording_consolidator.dart';
 import '../recording/recording_diagnostics.dart';
-import '../recording/recording_recovery_service.dart';
+import '../recording/recording_media_reader.dart';
 import '../recording/recording_session.dart';
 import '../recording/recording_session_store.dart';
 import '../recording/video_segment_merger.dart';
@@ -25,8 +24,7 @@ typedef SessionIdFactory = String Function(DateTime createdAt);
 
 class RecordViewModel extends ChangeNotifier {
   RecordViewModel(
-    this._videoService,
-    SettingsRepository _,
+    VideoService videoService,
     this._storageService, {
     PermissionGateway? permissionGateway,
     CameraLensGateway? cameraLensGateway,
@@ -57,13 +55,13 @@ class RecordViewModel extends ChangeNotifier {
           deviceModel: 'uninitialized',
           sink: (line) => debugPrint(line),
         );
-    _mediaProbe = mediaProbe ?? _probeMedia;
-    _segmentDurationProbe = segmentDurationProbe ?? _probeSegmentDuration;
+    final mediaReader = RecordingMediaReader(_storageService, videoService);
+    _mediaProbe = mediaProbe ?? mediaReader.readMetadata;
+    _segmentDurationProbe = segmentDurationProbe ?? mediaReader.readDuration;
   }
 
   static const String _preferredCameraLensKey = 'preferred_camera_lens';
 
-  final VideoService _videoService;
   final StorageService _storageService;
   final PermissionGateway _permissionGateway;
   final CameraLensGateway _cameraLensGateway;
@@ -79,7 +77,6 @@ class RecordViewModel extends ChangeNotifier {
   RecordState _state = const RecordState();
   RecordingSession? _session;
   DateTime? _recordingStartedAt;
-  bool _preferredLensLoaded = false;
   bool _stopRequested = false;
   Future<DiaryEntry?>? _segmentOperation;
 
@@ -97,14 +94,12 @@ class RecordViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> ensurePreferredLensLoaded() async {
-    if (_preferredLensLoaded) return;
+  Future<void> loadPreferredLens() async {
     final prefs = await SharedPreferences.getInstance();
     final stored = prefs.getString(_preferredCameraLensKey);
     final preferred = stored == 'back' ? 'back' : 'front';
     final resolved = await _cameraLensGateway.resolvePreferred(preferred);
     _updateState(_state.copyWith(preferredLensDirection: resolved));
-    _preferredLensLoaded = true;
   }
 
   Future<void> savePreferredLens(String direction) async {
@@ -139,8 +134,9 @@ class RecordViewModel extends ChangeNotifier {
     final createdAt = _now();
     final sessionId = _sessionIdFactory(createdAt);
     final diaryRoot = await _storageService.getInternalDiaryFolder();
-    final finalPath = _join(
-      _join(diaryRoot.path, 'videos'),
+    final finalPath = p.join(
+      diaryRoot.path,
+      StorageService.videosFolder,
       _fileNameFor(createdAt, sessionId),
     );
     final session = RecordingSession.create(
@@ -395,38 +391,6 @@ class RecordViewModel extends ChangeNotifier {
     return session.finalPath;
   }
 
-  // Compatibility wrappers used by the current recording page until its
-  // lifecycle adapter is switched to the session API.
-  Future<String?> prepareRecording({
-    required Future<bool> Function() onRequireStorageLocation,
-  }) async {
-    final path = await beginSession();
-    if (path != null) {
-      _recordingStartedAt = _now();
-      _updateState(_state.copyWith(status: RecordStatus.recording));
-    }
-    return path;
-  }
-
-  Future<DiaryEntry?> onVideoSaved(String savedFilePath) async {
-    final session = _requireSession();
-    if (session.activeSegmentPath == null) {
-      await registerActiveSegment(savedFilePath);
-    }
-    if (!_stopRequested) await requestUserFinalize();
-    return handleSegmentSaved(savedFilePath);
-  }
-
-  void setRecordingStarted() {
-    _recordingStartedAt = _now();
-    _updateState(_state.copyWith(status: RecordStatus.recording));
-  }
-
-  void setReady() {
-    _recordingStartedAt = null;
-    _updateState(_state.copyWith(status: RecordStatus.ready));
-  }
-
   RecordingSession _requireSession() {
     final session = _session;
     if (session == null) throw StateError('No recording session is active');
@@ -435,7 +399,7 @@ class RecordViewModel extends ChangeNotifier {
 
   Future<Directory> _defaultSessionRootProvider() async {
     final root = await _storageService.getInternalDiaryFolder();
-    return Directory(_join(root.path, 'recording_sessions'));
+    return Directory(p.join(root.path, RecordingSessionStore.folderName));
   }
 
   Future<int> _safeSegmentDuration(String path) async {
@@ -445,38 +409,6 @@ class RecordViewModel extends ChangeNotifier {
       final startedAt = _recordingStartedAt;
       if (startedAt == null) return 0;
       return _now().difference(startedAt).inMilliseconds.clamp(0, 1 << 31);
-    }
-  }
-
-  Future<int> _probeSegmentDuration(String path) async =>
-      await _probeDurationMs(path) ?? 0;
-
-  Future<RecordingMediaMetadata> _probeMedia(String path) async {
-    final root = await _storageService.getInternalDiaryFolder();
-    final thumbnailPath = await vt.VideoThumbnail.thumbnailFile(
-      video: path,
-      thumbnailPath: _join(root.path, 'thumbnails'),
-      imageFormat: vt.ImageFormat.PNG,
-      maxHeight: 200,
-      quality: 70,
-    );
-    return RecordingMediaMetadata(
-      thumbnailPath: thumbnailPath,
-      durationMs: await _probeDurationMs(path) ?? 0,
-      fileBytes: await File(path).length(),
-    );
-  }
-
-  Future<int?> _probeDurationMs(String path) async {
-    try {
-      final player = await _videoService.createPlayer(path);
-      try {
-        return player.value.duration.inMilliseconds;
-      } finally {
-        await player.dispose();
-      }
-    } catch (_) {
-      return null;
     }
   }
 }
@@ -489,6 +421,3 @@ String _fileNameFor(DateTime date, String sessionId) {
   final safeSessionId = sessionId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
   return 'diary_${timestamp}_$safeSessionId.mp4';
 }
-
-String _join(String parent, String child) =>
-    '$parent${Platform.pathSeparator}$child';

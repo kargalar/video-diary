@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:permission_handler/permission_handler.dart';
 
@@ -11,23 +13,32 @@ class SettingsViewModel extends ChangeNotifier {
 
   SettingsModel _state = SettingsModel.def;
   SettingsModel get state => _state;
-  SettingsRepository get repo => _repo;
+  late final StreamSubscription<SettingsModel> _settingsChanges;
+  bool _disposed = false;
 
   SettingsViewModel(this._repo, this._notifier) {
-    _repo.onSettingsChanged.listen((newSettings) {
-      _state = newSettings;
-      notifyListeners();
-    });
+    _settingsChanges = _repo.onSettingsChanged.listen(_publish);
   }
 
-  Future<void> load() async {
-    _state = await _repo.load();
+  Future<void> load() async => _publish(await _repo.load());
+
+  void _publish(SettingsModel settings) {
+    if (_disposed) return;
+    _state = settings;
     notifyListeners();
   }
 
-  Future<void> loadSettings() async {
-    _state = await _repo.load();
-    notifyListeners();
+  Future<bool> markNotificationPromptShown() async {
+    if (_state.hasShownNotificationPrompt) return false;
+    await _repo.save(_state.copyWith(hasShownNotificationPrompt: true));
+    return true;
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    unawaited(_settingsChanges.cancel());
+    super.dispose();
   }
 
   Future<void> setReminder(int hour, int minute) async {
@@ -40,7 +51,6 @@ class SettingsViewModel extends ChangeNotifier {
       await _notifier.init();
       await _notifier.scheduleWeeklyNotifications(hour, minute);
     }
-    notifyListeners();
   }
 
   Future<bool> setReminderEnabled(bool enabled) async {
@@ -55,7 +65,10 @@ class SettingsViewModel extends ChangeNotifier {
 
       // Schedule notification
       await _notifier.init();
-      await _notifier.scheduleWeeklyNotifications(_state.reminderHour, _state.reminderMinute);
+      await _notifier.scheduleWeeklyNotifications(
+        _state.reminderHour,
+        _state.reminderMinute,
+      );
     } else {
       // Disable notifications
       await _notifier.cancelAll();
@@ -63,23 +76,12 @@ class SettingsViewModel extends ChangeNotifier {
 
     _state = _state.copyWith(reminderEnabled: enabled);
     await _repo.save(_state);
-    notifyListeners();
     return true;
   }
 
   Future<bool> _requestNotificationPermission() async {
     final p = await Permission.notification.request();
     return p.isGranted || p.isLimited;
-  }
-
-  Future<void> setLandscape(bool value) async {
-    _state = _state.copyWith(landscape: value);
-    await _repo.save(_state);
-    notifyListeners();
-  }
-
-  Future<bool> clearAllVideos(Future<bool> Function() clearAllCallback) async {
-    return await clearAllCallback();
   }
 
   /// Test method for debug mode - sends a test notification immediately
@@ -105,12 +107,5 @@ class SettingsViewModel extends ChangeNotifier {
   /// Get diagnostic information about notifications
   Future<Map<String, dynamic>> getDiagnostics() async {
     return await _notifier.diagnostics();
-  }
-
-  /// Set storage directory (for import operations)
-  Future<void> setStorageDirectory(String directory) async {
-    _state = _state.copyWith(storageDirectory: directory);
-    await _repo.save(_state);
-    notifyListeners();
   }
 }

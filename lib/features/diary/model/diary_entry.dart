@@ -25,20 +25,21 @@ class DiaryEntry {
     this.title,
     this.description,
     this.rating,
-    this.moods,
+    List<Mood>? moods,
     this.lensDirection,
-  }) : id = id ?? _generateEntryId();
+  }) : id = id ?? _generateEntryId(),
+       moods = moods == null ? null : List.unmodifiable(moods);
 
   DiaryEntry copyWith({
     String? id,
     String? path,
     DateTime? date,
-    String? thumbnailPath,
+    String? Function()? thumbnailPath,
     int? durationMs,
     int? fileBytes,
     String? title,
-    String? description,
-    int? rating,
+    String? Function()? description,
+    int? Function()? rating,
     List<Mood>? moods,
     String? lensDirection,
   }) {
@@ -46,12 +47,14 @@ class DiaryEntry {
       id: id ?? this.id,
       path: path ?? this.path,
       date: date ?? this.date,
-      thumbnailPath: thumbnailPath ?? this.thumbnailPath,
+      thumbnailPath: thumbnailPath == null
+          ? this.thumbnailPath
+          : thumbnailPath(),
       durationMs: durationMs ?? this.durationMs,
       fileBytes: fileBytes ?? this.fileBytes,
       title: title ?? this.title,
-      description: description ?? this.description,
-      rating: rating ?? this.rating,
+      description: description == null ? this.description : description(),
+      rating: rating == null ? this.rating : rating(),
       moods: moods ?? this.moods,
       lensDirection: lensDirection ?? this.lensDirection,
     );

@@ -1,31 +1,19 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../model/diary_day.dart';
+import '../model/diary_entry.dart';
 import '../model/mood.dart';
 import '../viewmodel/diary_view_model.dart';
 import 'widgets/video_grid_item.dart';
 import 'widgets/video_dialogs.dart';
 import 'widgets/top_action_buttons.dart';
+import 'diary_date_label.dart';
 import 'widgets/record_fab.dart';
 import 'widgets/stacked_thumbnails.dart';
 
-class DiaryPage extends StatefulWidget {
+class DiaryPage extends StatelessWidget {
   const DiaryPage({super.key});
-
-  @override
-  State<DiaryPage> createState() => _DiaryPageState();
-}
-
-class _DiaryPageState extends State<DiaryPage> {
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        context.read<DiaryViewModel>().load();
-      }
-    });
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -51,7 +39,7 @@ class _DiaryPageState extends State<DiaryPage> {
 
 // Grid view for videos
 class _DiaryGrid extends StatefulWidget {
-  final List<dynamic> entries;
+  final List<DiaryEntry> entries;
   const _DiaryGrid({required this.entries});
 
   @override
@@ -61,16 +49,10 @@ class _DiaryGrid extends StatefulWidget {
 class _DiaryGridState extends State<_DiaryGrid> {
   final Set<String> _expandedDays = {};
 
-  Map<String, List<dynamic>> _groupByDay(List<dynamic> entries) {
-    final Map<String, List<dynamic>> grouped = {};
-    for (var entry in entries) {
-      final date = entry.date as DateTime;
-      final key = '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
-      grouped.putIfAbsent(key, () => []).add(entry);
-    }
-    // Sort entries within each day (newest first)
-    for (var dayEntries in grouped.values) {
-      dayEntries.sort((a, b) => (b.date as DateTime).compareTo(a.date as DateTime));
+  Map<String, List<DiaryEntry>> _groupByDay(List<DiaryEntry> entries) {
+    final grouped = <String, List<DiaryEntry>>{};
+    for (final entry in entries) {
+      grouped.putIfAbsent(diaryDayKey(entry.date), () => []).add(entry);
     }
     return grouped;
   }
@@ -83,11 +65,20 @@ class _DiaryGridState extends State<_DiaryGrid> {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             SizedBox(height: 80),
-            Icon(Icons.video_library_outlined, size: 64, color: Colors.grey[300]),
+            Icon(
+              Icons.video_library_outlined,
+              size: 64,
+              color: Colors.grey[300],
+            ),
             const SizedBox(height: 16),
             Text(
               'No recordings yet',
-              style: TextStyle(fontSize: 16, color: Colors.grey[500], fontWeight: FontWeight.w300, letterSpacing: 0.5),
+              style: TextStyle(
+                fontSize: 16,
+                color: Colors.grey[500],
+                fontWeight: FontWeight.w300,
+                letterSpacing: 0.5,
+              ),
             ),
           ],
         ),
@@ -96,7 +87,8 @@ class _DiaryGridState extends State<_DiaryGrid> {
 
     final vm = context.read<DiaryViewModel>();
     final groupedEntries = _groupByDay(widget.entries);
-    final sortedDays = groupedEntries.keys.toList()..sort((a, b) => b.compareTo(a)); // Newest first (YYYY-MM-DD format)
+    final sortedDays = groupedEntries.keys.toList()
+      ..sort((a, b) => b.compareTo(a)); // Newest first (YYYY-MM-DD format)
 
     return ListView.builder(
       shrinkWrap: true,
@@ -116,21 +108,34 @@ class _DiaryGridState extends State<_DiaryGrid> {
             padding: const EdgeInsets.only(bottom: 12),
             child: AspectRatio(
               aspectRatio: 16 / 9,
-              child: VideoGridItem(entry: e, onEdit: (updates) => _handleEdit(vm, e, updates), onDelete: () => _handleDelete(vm, e)),
+              child: VideoGridItem(
+                entry: e,
+                onEdit: (updates) => vm.editEntry(e.path, updates),
+                onDelete: () => _handleDelete(vm, e),
+              ),
             ),
           );
         }
 
         // Show folder for multiple videos
-        return Padding(padding: const EdgeInsets.only(bottom: 12), child: _buildDayFolder(context, dayKey, dayEntries, isExpanded, vm));
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: _buildDayFolder(context, dayKey, dayEntries, isExpanded, vm),
+        );
       },
     );
   }
 
-  Widget _buildDayFolder(BuildContext context, String dayKey, List<dynamic> entries, bool isExpanded, DiaryViewModel vm) {
+  Widget _buildDayFolder(
+    BuildContext context,
+    String dayKey,
+    List<DiaryEntry> entries,
+    bool isExpanded,
+    DiaryViewModel vm,
+  ) {
     final theme = Theme.of(context);
     final firstEntry = entries[0];
-    final date = firstEntry.date as DateTime;
+    final date = firstEntry.date;
 
     // Calculate aggregated data
     final allMoods = <Mood>{};
@@ -138,16 +143,18 @@ class _DiaryGridState extends State<_DiaryGrid> {
     int ratingCount = 0;
 
     for (var entry in entries) {
-      final moods = (entry.moods as List<Mood>?) ?? [];
+      final moods = entry.moods ?? const <Mood>[];
       allMoods.addAll(moods);
-      final rating = entry.rating as int?;
+      final rating = entry.rating;
       if (rating != null) {
         totalRating += rating;
         ratingCount++;
       }
     }
 
-    final avgRating = ratingCount > 0 ? (totalRating / ratingCount).round() : null;
+    final avgRating = ratingCount > 0
+        ? (totalRating / ratingCount).round()
+        : null;
 
     return Column(
       children: [
@@ -167,14 +174,32 @@ class _DiaryGridState extends State<_DiaryGrid> {
                   decoration: BoxDecoration(color: Colors.transparent),
                   child: Row(
                     children: [
-                      Text(_formatDate(date), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                      Text(
+                        formatDiaryDate(date),
+                        style: const TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
                       const SizedBox(width: 12),
                       Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                        decoration: BoxDecoration(color: theme.dividerColor.withAlpha(50), borderRadius: BorderRadius.circular(12)),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: theme.dividerColor.withAlpha(50),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
                         child: Text(
                           '${entries.length} videos',
-                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: theme.textTheme.bodyMedium?.color?.withAlpha(200)),
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: theme.textTheme.bodyMedium?.color?.withAlpha(
+                              200,
+                            ),
+                          ),
                         ),
                       ),
                       const Spacer(),
@@ -194,12 +219,22 @@ class _DiaryGridState extends State<_DiaryGrid> {
                       child: Stack(
                         children: [
                           // Background - stacked thumbnails effect
-                          Positioned.fill(child: StackedThumbnails(entries: entries)),
+                          Positioned.fill(
+                            child: StackedThumbnails(entries: entries),
+                          ),
                           // Gradient overlay
                           Positioned.fill(
                             child: Container(
                               decoration: BoxDecoration(
-                                gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Colors.transparent, Colors.black.withAlpha(150)], stops: const [0.5, 1.0]),
+                                gradient: LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: [
+                                    Colors.transparent,
+                                    Colors.black.withAlpha(150),
+                                  ],
+                                  stops: const [0.5, 1.0],
+                                ),
                               ),
                             ),
                           ),
@@ -217,24 +252,45 @@ class _DiaryGridState extends State<_DiaryGrid> {
                                   // Title with video count
                                   Row(
                                     children: [
-                                      const Icon(Icons.folder, color: Colors.white, size: 18),
+                                      const Icon(
+                                        Icons.folder,
+                                        color: Colors.white,
+                                        size: 18,
+                                      ),
                                       const SizedBox(width: 6),
                                       Text(
-                                        _formatDate(date),
+                                        formatDiaryDate(date),
                                         style: const TextStyle(
                                           fontSize: 14,
                                           fontWeight: FontWeight.w600,
                                           color: Colors.white,
-                                          shadows: [Shadow(blurRadius: 4, color: Colors.black45)],
+                                          shadows: [
+                                            Shadow(
+                                              blurRadius: 4,
+                                              color: Colors.black45,
+                                            ),
+                                          ],
                                         ),
                                       ),
                                       const SizedBox(width: 8),
                                       Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                        decoration: BoxDecoration(color: Colors.white.withAlpha(200), borderRadius: BorderRadius.circular(8)),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                          vertical: 2,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: Colors.white.withAlpha(200),
+                                          borderRadius: BorderRadius.circular(
+                                            8,
+                                          ),
+                                        ),
                                         child: Text(
                                           '${entries.length} videos',
-                                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.black87),
+                                          style: const TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w600,
+                                            color: Colors.black87,
+                                          ),
                                         ),
                                       ),
                                     ],
@@ -242,26 +298,56 @@ class _DiaryGridState extends State<_DiaryGrid> {
                                   const SizedBox(height: 6),
                                   // Moods and Rating
                                   Row(
-                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceBetween,
                                     children: [
                                       // Moods
                                       if (allMoods.isNotEmpty)
                                         Expanded(
-                                          child: Wrap(spacing: 2, children: allMoods.take(5).map((mood) => Text(mood.emoji, style: const TextStyle(fontSize: 14))).toList()),
+                                          child: Wrap(
+                                            spacing: 2,
+                                            children: allMoods
+                                                .take(5)
+                                                .map(
+                                                  (mood) => Text(
+                                                    mood.emoji,
+                                                    style: const TextStyle(
+                                                      fontSize: 14,
+                                                    ),
+                                                  ),
+                                                )
+                                                .toList(),
+                                          ),
                                         ),
                                       // Rating
                                       if (avgRating != null)
                                         Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                          decoration: BoxDecoration(color: Colors.amber.withAlpha(230), borderRadius: BorderRadius.circular(8)),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: Colors.amber.withAlpha(230),
+                                            borderRadius: BorderRadius.circular(
+                                              8,
+                                            ),
+                                          ),
                                           child: Row(
                                             mainAxisSize: MainAxisSize.min,
                                             children: [
-                                              const Icon(Icons.star, size: 12, color: Colors.white),
+                                              const Icon(
+                                                Icons.star,
+                                                size: 12,
+                                                color: Colors.white,
+                                              ),
                                               const SizedBox(width: 2),
                                               Text(
                                                 '$avgRating',
-                                                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.white),
+                                                style: const TextStyle(
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: Colors.white,
+                                                ),
                                               ),
                                             ],
                                           ),
@@ -278,8 +364,15 @@ class _DiaryGridState extends State<_DiaryGrid> {
                             right: 8,
                             child: Container(
                               padding: const EdgeInsets.all(4),
-                              decoration: BoxDecoration(color: Colors.black.withAlpha(100), borderRadius: BorderRadius.circular(8)),
-                              child: Icon(Icons.keyboard_arrow_down, color: Colors.white, size: 20),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withAlpha(100),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Icon(
+                                Icons.keyboard_arrow_down,
+                                color: Colors.white,
+                                size: 20,
+                              ),
                             ),
                           ),
                         ],
@@ -299,7 +392,9 @@ class _DiaryGridState extends State<_DiaryGrid> {
                   padding: const EdgeInsets.only(top: 12, left: 24),
                   child: Container(
                     decoration: BoxDecoration(
-                      border: Border(left: BorderSide(color: theme.dividerColor, width: 2)),
+                      border: Border(
+                        left: BorderSide(color: theme.dividerColor, width: 2),
+                      ),
                     ),
                     padding: const EdgeInsets.only(left: 16),
                     child: Column(
@@ -308,7 +403,12 @@ class _DiaryGridState extends State<_DiaryGrid> {
                           padding: const EdgeInsets.only(bottom: 12),
                           child: AspectRatio(
                             aspectRatio: 16 / 9,
-                            child: VideoGridItem(entry: e, onEdit: (updates) => _handleEdit(vm, e, updates), onDelete: () => _handleDelete(vm, e)),
+                            child: VideoGridItem(
+                              entry: e,
+                              onEdit: (updates) =>
+                                  vm.editEntry(e.path, updates),
+                              onDelete: () => _handleDelete(vm, e),
+                            ),
                           ),
                         );
                       }).toList(),
@@ -320,69 +420,9 @@ class _DiaryGridState extends State<_DiaryGrid> {
     );
   }
 
-  Future<void> _handleEdit(DiaryViewModel vm, dynamic e, Map<String, dynamic> updates) async {
-    var path = e.path as String;
-    final title = e.title as String?;
-    final description = e.description as String?;
-    final newTitle = updates['title'] as String;
-    final newDescription = updates['description'] as String?;
-    final newRating = updates['rating'] as int?;
-    final newMoods = updates['moods'] as List<Mood>;
-    final newDate = updates['date'] as DateTime?;
-
-    if (newTitle != title) {
-      final updatedPath = await vm.renameByPath(path, newTitle);
-      if (updatedPath != null) {
-        path = updatedPath;
-      }
+  Future<void> _handleDelete(DiaryViewModel vm, DiaryEntry entry) async {
+    if (await VideoDialogs.showDeleteConfirmation(context) == true) {
+      await vm.deleteByPath(entry.path);
     }
-
-    if (newDescription != description) {
-      await vm.setDescriptionForEntry(path, newDescription ?? '');
-    }
-
-    if (newRating != (e.rating as int?)) {
-      await vm.setRatingForEntry(path, newRating);
-    }
-
-    final currentMoods = (e.moods as List<Mood>?) ?? [];
-    if (newMoods.toSet().difference(currentMoods.toSet()).isNotEmpty || currentMoods.toSet().difference(newMoods.toSet()).isNotEmpty) {
-      await vm.setMoodsForEntry(path, newMoods);
-    }
-
-    if (newDate != null && newDate != (e.date as DateTime)) {
-      await vm.setDateForEntry(path, newDate);
-    }
-  }
-
-  Future<void> _handleDelete(DiaryViewModel vm, dynamic e) async {
-    final ok = await VideoDialogs.showDeleteConfirmation(context);
-    if (ok == true) {
-      await vm.deleteByPath(e.path as String);
-    }
-  }
-
-  String _formatDate(DateTime d) {
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final yesterday = today.subtract(const Duration(days: 1));
-    final dateOnly = DateTime(d.year, d.month, d.day);
-
-    if (dateOnly == today) {
-      return 'Today';
-    }
-
-    if (dateOnly == yesterday) {
-      return 'Yesterday';
-    }
-
-    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    final monthName = monthNames[d.month - 1];
-
-    if (d.year == now.year) {
-      return '${d.day} $monthName';
-    }
-
-    return '${d.day} $monthName ${d.year}';
   }
 }

@@ -1,9 +1,10 @@
 import 'package:camerawesome/camerawesome_plugin.dart';
-import 'package:camerawesome/pigeon.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+
 import 'dart:async';
 import 'dart:io';
+
 import 'package:sensors_plus/sensors_plus.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
@@ -12,7 +13,8 @@ import '../recording/recording_lifecycle_controller.dart';
 import '../viewmodel/diary_view_model.dart';
 import '../viewmodel/record_state.dart';
 import '../viewmodel/record_view_model.dart';
-import 'recording_timer.dart';
+import 'widgets/recording_camera_preview.dart';
+import 'widgets/recording_controls.dart';
 
 class RecordingPage extends StatefulWidget {
   static const route = '/record';
@@ -34,7 +36,7 @@ class _RecordingPageState extends State<RecordingPage>
   bool _isLensReady = false;
   Object? _startFailure;
   BuildContext? _landscapeDialogContext;
-  StreamSubscription? _accelSubscription;
+  StreamSubscription<AccelerometerEvent>? _accelSubscription;
   bool _isLandscapeDetected = false;
   bool _isDialogShowing = false;
 
@@ -50,8 +52,8 @@ class _RecordingPageState extends State<RecordingPage>
       stopForBackground: _stopForBackground,
       resumeRecording: _resumeAfterBackground,
     );
-    WakelockPlus.enable();
-    _initPreferences();
+    unawaited(WakelockPlus.enable());
+    unawaited(_initPreferences());
 
     _accelSubscription = accelerometerEventStream().listen((event) {
       if (!mounted) return;
@@ -79,8 +81,8 @@ class _RecordingPageState extends State<RecordingPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    WakelockPlus.disable();
-    _accelSubscription?.cancel();
+    unawaited(WakelockPlus.disable());
+    unawaited(_accelSubscription?.cancel());
     super.dispose();
   }
 
@@ -101,7 +103,7 @@ class _RecordingPageState extends State<RecordingPage>
   }
 
   void _dismissLandscapeDialog() {
-    _accelSubscription?.cancel();
+    unawaited(_accelSubscription?.cancel());
     _accelSubscription = null;
     if (_landscapeDialogContext != null) {
       Navigator.of(_landscapeDialogContext!).pop();
@@ -189,7 +191,9 @@ class _RecordingPageState extends State<RecordingPage>
   Future<void> _initPreferences() async {
     final vm = context.read<RecordViewModel>();
     try {
-      await vm.ensurePreferredLensLoaded();
+      await vm.loadPreferredLens();
+    } catch (error) {
+      debugPrint('Could not load camera preference: $error');
     } finally {
       if (mounted) setState(() => _isLensReady = true);
     }
@@ -286,8 +290,7 @@ class _RecordingPageState extends State<RecordingPage>
     _showRecordingError(vm.state.errorMessage ?? error.toString());
   }
 
-  Future<void> _handleSegmentSuccess(MediaCapture event) async {
-    final savedPath = event.captureRequest.path;
+  Future<void> _handleSegmentSuccess(String? savedPath) async {
     if (savedPath == null || !mounted) {
       if (mounted) {
         await _handleCaptureFailure(
@@ -325,7 +328,7 @@ class _RecordingPageState extends State<RecordingPage>
 
       if (vm.state.status == RecordStatus.completed) {
         _dismissLandscapeDialog();
-        Navigator.of(context).pop(entry.path);
+        Navigator.of(context).pop<String>(entry.path);
       }
     } catch (error) {
       if (!mounted) return;
@@ -349,6 +352,8 @@ class _RecordingPageState extends State<RecordingPage>
   }
 
   Future<void> _startNewSession(RecordViewModel vm) async {
+    if (_isStopping) return;
+    setState(() => _isStopping = true);
     try {
       final path = await vm.beginSession();
       if (path == null) {
@@ -358,10 +363,34 @@ class _RecordingPageState extends State<RecordingPage>
         return;
       }
       await _waitForVideoMode();
-      await _startNativeSegment(vm);
-      if (mounted) setState(() {});
+      if (mounted) await _startNativeSegment(vm);
     } catch (error) {
       await vm.handleCaptureFailure(error);
+      _showRecordingError(error.toString());
+    } finally {
+      if (mounted) setState(() => _isStopping = false);
+    }
+  }
+
+  Future<void> _finalizeRecording(RecordViewModel vm) async {
+    try {
+      if (!await vm.requestUserFinalize() || !mounted) return;
+      setState(() => _isStopping = true);
+      await _stopNativeRecording();
+    } catch (error) {
+      await _handleCaptureFailure(error);
+    }
+  }
+
+  Future<void> _switchCamera(RecordViewModel vm) async {
+    final previousDirection = vm.state.preferredLensDirection;
+    final requestedDirection = vm.state.isFrontCamera ? 'back' : 'front';
+    try {
+      await vm.savePreferredLens(requestedDirection);
+      if (mounted && vm.state.preferredLensDirection != previousDirection) {
+        await _cameraState?.switchCameraSensor();
+      }
+    } catch (error) {
       _showRecordingError(error.toString());
     }
   }
@@ -391,10 +420,7 @@ class _RecordingPageState extends State<RecordingPage>
       if (shouldDelete == true && mounted) {
         if (vm.state.isRecording) {
           _discardAfterFinalize = true;
-          if (await vm.requestUserFinalize()) {
-            setState(() => _isStopping = true);
-            await _stopNativeRecording();
-          }
+          await _finalizeRecording(vm);
         } else {
           await _discardAndExit(vm.state.videoPath);
         }
@@ -421,6 +447,7 @@ class _RecordingPageState extends State<RecordingPage>
   @override
   Widget build(BuildContext context) {
     final vm = context.watch<RecordViewModel>();
+    final cameraReady = _isCameraInVideoMode();
 
     return SafeArea(
       child: PopScope(
@@ -428,7 +455,7 @@ class _RecordingPageState extends State<RecordingPage>
         onPopInvokedWithResult: (didPop, result) async {
           if (didPop) return;
           if (_isStopping) return;
-          _handleSwipeBack();
+          await _handleSwipeBack();
         },
         child: SwipeToPop(
           direction: SwipeDirection.leftToRight,
@@ -449,173 +476,38 @@ class _RecordingPageState extends State<RecordingPage>
                       ),
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(20.0),
-                        child: _buildCameraPreview(vm),
+                        child: _isLensReady
+                            ? RecordingCameraPreview(
+                                isFrontCamera: vm.state.isFrontCamera,
+                                onCameraStateChanged: (state) {
+                                  if (mounted && _cameraState != state) {
+                                    setState(() => _setCameraState(state));
+                                  }
+                                },
+                                onSegmentSaved: _handleSegmentSuccess,
+                                onCaptureFailure: _handleCaptureFailure,
+                              )
+                            : const Center(child: CircularProgressIndicator()),
                       ),
                     ),
                   ),
                 ),
 
                 // Controls at the bottom
-                _buildControls(vm),
-
-                SizedBox(height: 25),
+                if (cameraReady)
+                  const SizedBox.shrink(key: ValueKey('camera_ready')),
+                RecordingControls(
+                  state: vm.state,
+                  busy: _isStopping || (!cameraReady && !vm.state.isRecording),
+                  segmentStartedAt: vm.recordingStartedAt,
+                  onRecord: () => vm.state.isRecording
+                      ? _finalizeRecording(vm)
+                      : _startNewSession(vm),
+                  onSwitchCamera: () => _switchCamera(vm),
+                ),
+                const SizedBox(height: 25),
               ],
             ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildCameraPreview(RecordViewModel vm) {
-    if (!_isLensReady) {
-      return const Center(child: CircularProgressIndicator());
-    }
-    return CameraAwesomeBuilder.custom(
-      previewFit: CameraPreviewFit.cover,
-      saveConfig: SaveConfig.video(
-        mirrorFrontCamera: true,
-        videoOptions: VideoOptions(enableAudio: true),
-      ),
-      sensorConfig: SensorConfig.single(
-        sensor: vm.state.isFrontCamera
-            ? Sensor.position(SensorPosition.front)
-            : Sensor.position(SensorPosition.back),
-        aspectRatio: CameraAspectRatios.ratio_16_9,
-      ),
-      onMediaCaptureEvent: (event) {
-        if (!event.isVideo) return;
-        switch (event.status) {
-          case MediaCaptureStatus.capturing:
-            return;
-          case MediaCaptureStatus.failure:
-            unawaited(
-              _handleCaptureFailure(
-                event.exception ?? Exception('Camera recording failed.'),
-              ),
-            );
-          case MediaCaptureStatus.success:
-            unawaited(_handleSegmentSuccess(event));
-        }
-      },
-      builder: (cameraState, preview) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && _cameraState != cameraState) {
-            setState(() {
-              _setCameraState(cameraState);
-            });
-          }
-        });
-        return const SizedBox.shrink(key: ValueKey('camera_ready'));
-      },
-    );
-  }
-
-  Widget _buildControls(RecordViewModel vm) {
-    final showTimer =
-        vm.state.status == RecordStatus.recording ||
-        vm.state.status == RecordStatus.finalizing ||
-        vm.state.status == RecordStatus.saving;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 12),
-      child: Row(
-        children: [
-          // Left spacer (balances the right side)
-          const Expanded(child: SizedBox()),
-
-          // Record button — always centered
-          _buildRecordButton(vm),
-
-          // Right side: switch camera or timer
-          Expanded(
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Padding(
-                padding: const EdgeInsets.only(left: 50),
-                child: RotatedBox(
-                  quarterTurns: 1,
-                  child: !showTimer
-                      ? Material(
-                          color: Colors.black45,
-                          shape: const CircleBorder(),
-                          child: IconButton(
-                            tooltip: 'Switch camera',
-                            icon: const Icon(
-                              Icons.cameraswitch,
-                              color: Colors.white,
-                            ),
-                            iconSize: 28,
-                            onPressed: _isStopping || _cameraState == null
-                                ? null
-                                : () async {
-                                    final oldDir =
-                                        vm.state.preferredLensDirection;
-                                    final newDir = vm.state.isFrontCamera
-                                        ? 'back'
-                                        : 'front';
-                                    await vm.savePreferredLens(newDir);
-                                    if (!mounted || _cameraState == null) {
-                                      return;
-                                    }
-                                    if (vm.state.preferredLensDirection !=
-                                        oldDir) {
-                                      _cameraState!.switchCameraSensor();
-                                    }
-                                  },
-                          ),
-                        )
-                      : RecordingTimer(
-                          recordedDuration: Duration(
-                            milliseconds: vm.state.recordedDurationMs,
-                          ),
-                          activeSegmentStartedAt: vm.recordingStartedAt,
-                        ),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildRecordButton(RecordViewModel vm) {
-    final isRec = vm.state.isRecording;
-    final controlsLocked =
-        vm.state.status == RecordStatus.finalizing ||
-        vm.state.status == RecordStatus.saving ||
-        vm.state.status == RecordStatus.waitingForResume;
-    return GestureDetector(
-      key: const ValueKey('record_button'),
-      onTap: _isStopping || controlsLocked || _cameraState == null
-          ? null
-          : () async {
-              if (!isRec) {
-                await _startNewSession(vm);
-              } else {
-                if (!await vm.requestUserFinalize()) return;
-                setState(() => _isStopping = true);
-                try {
-                  await _stopNativeRecording();
-                } catch (error) {
-                  await _handleCaptureFailure(error);
-                }
-              }
-            },
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        width: 72,
-        height: 72,
-        decoration: BoxDecoration(
-          border: Border.all(color: Colors.white, width: 4),
-          borderRadius: BorderRadius.circular(isRec ? 16 : 36),
-        ),
-        padding: const EdgeInsets.all(6),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          decoration: BoxDecoration(
-            color: Colors.red,
-            borderRadius: BorderRadius.circular(isRec ? 8 : 30),
           ),
         ),
       ),

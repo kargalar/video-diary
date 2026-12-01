@@ -2,579 +2,420 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'package:path/path.dart' as p;
 
-import '../../../services/migration_service.dart';
 import '../../../services/notification_service.dart';
+import '../../../services/storage_service.dart';
 import '../../settings/data/settings_repository.dart';
-import '../data/diary_repository.dart';
 import '../data/day_data_repository.dart';
+import '../data/diary_repository.dart';
 import '../data/mood_repository.dart';
+import '../model/day_data.dart';
+import '../model/diary_day.dart';
 import '../model/diary_entry.dart';
+import '../model/diary_entry_edit.dart';
+import '../model/diary_streak.dart';
 import '../model/mood.dart';
+import '../model/mood_catalog.dart';
 import 'diary_state.dart';
 
 class DiaryViewModel extends ChangeNotifier {
-  static const _sentinel = Object();
+  DiaryViewModel(
+    this._diaryRepository,
+    this._settingsRepository,
+    this._dayDataRepository,
+    this._moodRepository,
+    this._notifications,
+    this._storage,
+  );
 
-  final DiaryRepository _repo;
-  final SettingsRepository _settingsRepo;
-  final DayDataRepository _dayRepo;
-  final MoodRepository _moodRepo;
-  final NotificationService _notificationService;
+  final DiaryRepository _diaryRepository;
+  final SettingsRepository _settingsRepository;
+  final DayDataRepository _dayDataRepository;
+  final MoodRepository _moodRepository;
+  final NotificationService _notifications;
+  final StorageService _storage;
 
+  Future<void> _pendingOperation = Future.value();
+  bool _disposed = false;
   DiaryState _state = const DiaryState();
+
   DiaryState get state => _state;
+  List<DiaryEntry> get entries => state.entries;
+  List<Mood> get availableMoods => state.availableMoods;
+  int get currentStreak => state.streak.current;
+  int get maxStreak => state.streak.longest;
 
-  // For backward compatibility during refactoring
-  List<DiaryEntry> get entries => _state.entries;
-  List<Mood> get availableMoods => _state.availableMoods;
-  Map<String, int> get dailyRatings => _state.dailyRatings;
-  Map<String, List<Mood>> get dailyMoods => _state.dailyMoods;
-  int get currentStreak => _state.currentStreak;
-  int get maxStreak => _state.maxStreak;
-  DateTime? get lastRecordedDay => _state.lastRecordedDay;
+  int? getDailyAverageRating(DateTime day) =>
+      state.dailyRatings[diaryDayKey(day)];
+  List<Mood> getMoodsForDay(DateTime day) =>
+      state.dailyMoods[diaryDayKey(day)] ?? const [];
 
-  DiaryViewModel(this._repo, this._settingsRepo, this._dayRepo, this._moodRepo, this._notificationService) {
-    MigrationService.onDataMigrated = load;
-  }
-
-  void _updateState(DiaryState newState) {
-    _state = newState;
-    notifyListeners();
-  }
-
-  Future<void> load() async {
-    Future.microtask(() => _updateState(_state.copyWith(status: DiaryStatus.loading)));
+  Future<void> load() => _runInOrder(() async {
+    _publish(state.copyWith(status: DiaryStatus.loading));
     try {
-      var moods = await _moodRepo.load();
-      final rawEntries = await _repo.load();
-      final all = await _dayRepo.getAll();
+      final entries = await _diaryRepository.load();
+      final days = await _dayDataRepository.getAll();
+      final storedMoods = await _moodRepository.load();
+      final catalog = MoodCatalog(storedMoods)
+        ..includeLegacyMoods(entries, days.values);
+      final moods = catalog.moods;
+      if (moods.length != storedMoods.length) await _moodRepository.save(moods);
 
-      moods = _mergeCatalogWithDiscoveredMoods(moods, rawEntries, all.values);
-      final entries = rawEntries.map((entry) => _syncEntryMoods(entry, moods)).toList();
-
-      final dailyRatings = {
-        for (final e in all.entries)
-          if (e.value.rating != null) e.key: e.value.rating!,
-      };
-      final dailyMoods = {for (final e in all.entries) e.key: _syncMoodList(e.value.moods, moods)};
-
-      _updateState(_state.copyWith(status: DiaryStatus.success, entries: entries, availableMoods: moods, dailyRatings: dailyRatings, dailyMoods: dailyMoods));
-
-      await _moodRepo.save(moods);
-      await _repo.save(entries);
-
-      _recomputeStreak();
-
-      // Reschedule notifications on every app launch
-      final settings = await _settingsRepo.load();
-      await _notificationService.rescheduleIfNeeded(settings.reminderEnabled, settings.reminderHour, settings.reminderMinute);
-    } catch (e) {
-      _updateState(_state.copyWith(status: DiaryStatus.error, errorMessage: e.toString()));
-    }
-  }
-
-  void addEntry(DiaryEntry entry) {
-    final normalized = _syncEntryMoods(entry, _state.availableMoods);
-    final newEntries = [normalized, ..._state.entries];
-    _updateState(_state.copyWith(entries: newEntries));
-    _repo.save(newEntries);
-    _recomputeDailyAverageForDay(normalized.date);
-    _recomputeDailyMoodsForDay(normalized.date);
-    _recomputeStreak();
-
-    // Cancel today's notification since user just recorded
-    _notificationService.cancelTodayNotification();
-  }
-
-  Future<void> upsertEntry(DiaryEntry entry) async {
-    final normalized = _syncEntryMoods(entry, _state.availableMoods);
-    final newEntries = List<DiaryEntry>.from(_state.entries);
-    final index = newEntries.indexWhere((existing) => existing.path == normalized.path);
-    if (index == -1) {
-      newEntries.add(normalized);
-    } else {
-      newEntries[index] = normalized;
-    }
-    newEntries.sort((left, right) => right.date.compareTo(left.date));
-
-    await _repo.upsertByPath(normalized);
-    _updateState(_state.copyWith(entries: newEntries));
-    await _recomputeDailyAverageForDay(normalized.date);
-    await _recomputeDailyMoodsForDay(normalized.date);
-    _recomputeStreak();
-    await _notificationService.cancelTodayNotification();
-  }
-
-  Future<bool> addMood({required String emoji, required String label}) async {
-    final normalizedLabel = label.trim();
-    final normalizedEmoji = emoji.trim().isEmpty ? '🙂' : emoji.trim();
-    if (normalizedLabel.isEmpty) return false;
-
-    final newMood = Mood(id: Mood.createUniqueId(normalizedLabel, _state.availableMoods), emoji: normalizedEmoji, label: normalizedLabel);
-
-    final updatedMoods = [..._state.availableMoods, newMood];
-    _updateState(_state.copyWith(availableMoods: updatedMoods));
-    await _moodRepo.save(updatedMoods);
-    return true;
-  }
-
-  Future<bool> updateMood({required Mood original, required String emoji, required String label}) async {
-    final normalizedLabel = label.trim();
-    final normalizedEmoji = emoji.trim().isEmpty ? '🙂' : emoji.trim();
-    if (normalizedLabel.isEmpty) return false;
-
-    final updatedMood = original.copyWith(emoji: normalizedEmoji, label: normalizedLabel);
-    final updatedCatalog = _state.availableMoods.map((mood) => mood.id == original.id ? updatedMood : mood).toList();
-    final updatedEntries = _state.entries.map((entry) => _replaceMoodInEntry(entry, updatedMood)).toList();
-    final updatedDailyMoods = _replaceMoodInDailyMap(_state.dailyMoods, updatedMood);
-
-    _updateState(_state.copyWith(entries: updatedEntries, availableMoods: updatedCatalog, dailyMoods: updatedDailyMoods));
-    await _moodRepo.save(updatedCatalog);
-    await _repo.save(updatedEntries);
-    await _persistDailyMoodKeys(updatedDailyMoods.keys, updatedDailyMoods);
-    return true;
-  }
-
-  Future<bool> deleteMood(String moodId) async {
-    if (!_state.availableMoods.any((mood) => mood.id == moodId)) return false;
-
-    final updatedCatalog = _state.availableMoods.where((mood) => mood.id != moodId).toList();
-    final updatedEntries = _state.entries.map((entry) => _removeMoodFromEntry(entry, moodId)).toList();
-    final affectedKeys = _state.dailyMoods.entries.where((entry) => entry.value.any((mood) => mood.id == moodId)).map((entry) => entry.key).toSet();
-    final updatedDailyMoods = _removeMoodFromDailyMap(_state.dailyMoods, moodId);
-
-    _updateState(_state.copyWith(entries: updatedEntries, availableMoods: updatedCatalog, dailyMoods: updatedDailyMoods));
-    await _moodRepo.save(updatedCatalog);
-    await _repo.save(updatedEntries);
-    await _persistDailyMoodKeys(affectedKeys, updatedDailyMoods);
-    return true;
-  }
-
-  // Per-entry rating and daily average helpers
-  Future<void> setRatingForEntry(String path, int? rating) async {
-    final idx = _state.entries.indexWhere((e) => e.path == path);
-    if (idx == -1) return;
-    final old = _state.entries[idx];
-    final newEntries = List<DiaryEntry>.from(_state.entries);
-    newEntries[idx] = _copyEntry(old, rating: rating?.clamp(1, 5));
-
-    _updateState(_state.copyWith(entries: newEntries));
-    await _repo.save(newEntries);
-    await _recomputeDailyAverageForDay(old.date);
-  }
-
-  Future<void> setDescriptionForEntry(String path, String description) async {
-    final idx = _state.entries.indexWhere((e) => e.path == path);
-    if (idx == -1) return;
-    final old = _state.entries[idx];
-    final newEntries = List<DiaryEntry>.from(_state.entries);
-    newEntries[idx] = _copyEntry(old, description: description.isEmpty ? null : description);
-
-    _updateState(_state.copyWith(entries: newEntries));
-    await _repo.save(newEntries);
-  }
-
-  Future<void> setMoodsForEntry(String path, List<Mood> moods) async {
-    final idx = _state.entries.indexWhere((e) => e.path == path);
-    if (idx == -1) return;
-    final old = _state.entries[idx];
-    final newEntries = List<DiaryEntry>.from(_state.entries);
-    newEntries[idx] = _copyEntry(old, moods: _syncMoodList(moods, _state.availableMoods));
-
-    _updateState(_state.copyWith(entries: newEntries));
-    await _repo.save(newEntries);
-    await _recomputeDailyMoodsForDay(old.date);
-  }
-
-  Future<void> setDateForEntry(String path, DateTime newDate) async {
-    final idx = _state.entries.indexWhere((e) => e.path == path);
-    if (idx == -1) return;
-    final old = _state.entries[idx];
-    final newEntries = List<DiaryEntry>.from(_state.entries);
-    newEntries[idx] = _copyEntry(old, date: newDate);
-
-    _updateState(_state.copyWith(entries: newEntries));
-    await _repo.save(newEntries);
-    await _recomputeDailyAverageForDay(old.date);
-    await _recomputeDailyAverageForDay(newDate);
-    await _recomputeDailyMoodsForDay(old.date);
-    await _recomputeDailyMoodsForDay(newDate);
-    _recomputeStreak();
-  }
-
-  int? getDailyAverageRating(DateTime day) => _state.dailyRatings[_keyFor(day)];
-
-  Future<void> clearRatingsForDay(DateTime day) async {
-    final key = _keyFor(day);
-    await _dayRepo.clearRating(day);
-
-    final newEntries = List<DiaryEntry>.from(_state.entries);
-    for (var i = 0; i < newEntries.length; i++) {
-      final e = newEntries[i];
-      if (_keyFor(e.date) == key && e.rating != null) {
-        newEntries[i] = _copyEntry(e, rating: null);
-      }
-    }
-
-    final newRatings = Map<String, int>.from(_state.dailyRatings)..remove(key);
-
-    _updateState(_state.copyWith(entries: newEntries, dailyRatings: newRatings));
-    await _repo.save(newEntries);
-  }
-
-  Future<void> setMoodsForDay(DateTime day, List<Mood> moods) async {
-    await _dayRepo.setMoods(day, moods);
-    final newMoods = Map<String, List<Mood>>.from(_state.dailyMoods)..[_keyFor(day)] = List<Mood>.from(moods);
-    _updateState(_state.copyWith(dailyMoods: newMoods));
-  }
-
-  List<Mood> getMoodsForDay(DateTime day) => _state.dailyMoods[_keyFor(day)] ?? const [];
-
-  Future<void> addMoodsForDay(DateTime day, List<Mood> moods) async {
-    if (moods.isEmpty) return;
-    await _dayRepo.addMoods(day, moods);
-    final key = _keyFor(day);
-    final merged = [
-      ...(_state.dailyMoods[key] ?? const <Mood>[]),
-      for (final mood in moods)
-        if (!(_state.dailyMoods[key] ?? const <Mood>[]).any((existingMood) => existingMood.id == mood.id)) mood,
-    ];
-    final newMoods = Map<String, List<Mood>>.from(_state.dailyMoods)..[key] = merged;
-    _updateState(_state.copyWith(dailyMoods: newMoods));
-  }
-
-  Future<void> renameLastRecordingWithTitle(String title) async {
-    if (_state.entries.isEmpty) return;
-    final latest = _state.entries.first;
-    final oldFile = File(latest.path);
-    if (!await oldFile.exists()) return;
-    final dir = oldFile.parent.path;
-    final stamp = DateFormat('yyyy-MM-dd_HH-mm-ss').format(latest.date);
-    final safeTitle = title.replaceAll(RegExp(r'[^\w\- ]+'), '').replaceAll(' ', '_');
-    final newName = 'diary_${stamp}_$safeTitle.mp4';
-    final newPath = '$dir${Platform.pathSeparator}$newName';
-    try {
-      await oldFile.rename(newPath);
-      final updated = _copyEntry(latest, path: newPath, title: title);
-
-      final newEntries = List<DiaryEntry>.from(_state.entries);
-      newEntries[0] = updated;
-      _updateState(_state.copyWith(entries: newEntries));
-      await _repo.save(newEntries);
-    } catch (_) {
-      // ignore
-    }
-  }
-
-  Future<String?> renameByPath(String path, String newTitle) async {
-    try {
-      final idx = _state.entries.indexWhere((e) => e.path == path);
-      if (idx == -1) return null;
-      final old = _state.entries[idx];
-      final oldFile = File(old.path);
-
-      final newEntries = List<DiaryEntry>.from(_state.entries);
-
-      if (!await oldFile.exists()) {
-        newEntries[idx] = _copyEntry(old, title: newTitle);
-        _updateState(_state.copyWith(entries: newEntries));
-        await _repo.save(newEntries);
-        return old.path;
-      }
-
-      final dir = oldFile.parent.path;
-      final stamp = DateFormat('yyyy-MM-dd_HH-mm-ss').format(old.date);
-      final safeTitle = newTitle.replaceAll(RegExp(r'[^\w\- ]+'), '').replaceAll(' ', '_');
-      final newName = 'diary_${stamp}_$safeTitle.mp4';
-      final newPath = '$dir${Platform.pathSeparator}$newName';
-      await oldFile.rename(newPath);
-
-      newEntries[idx] = _copyEntry(old, path: newPath, title: newTitle);
-      _updateState(_state.copyWith(entries: newEntries));
-      await _repo.save(newEntries);
-      return newPath;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  Future<bool> deleteByPath(String path) async {
-    try {
-      final idx = _state.entries.indexWhere((e) => e.path == path);
-      if (idx == -1) return false;
-      final e = _state.entries[idx];
-
-      try {
-        final f = File(e.path);
-        if (await f.exists()) {
-          await f.delete();
-        }
-      } catch (_) {}
-      try {
-        final t = e.thumbnailPath;
-        if (t != null) {
-          final tf = File(t);
-          if (await tf.exists()) {
-            await tf.delete();
-          }
-        }
-      } catch (_) {}
-
-      final newEntries = List<DiaryEntry>.from(_state.entries)..removeAt(idx);
-      _updateState(_state.copyWith(entries: newEntries));
-
-      await _repo.save(newEntries);
-      await _recomputeDailyAverageForDay(e.date);
-      await _recomputeDailyMoodsForDay(e.date);
-      _recomputeStreak();
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  Future<bool> clearAll() async {
-    try {
-      for (final e in _state.entries) {
-        try {
-          final f = File(e.path);
-          if (await f.exists()) {
-            await f.delete();
-          }
-        } catch (_) {}
-        try {
-          final t = e.thumbnailPath;
-          if (t != null) {
-            final tf = File(t);
-            if (await tf.exists()) {
-              await tf.delete();
-            }
-          }
-        } catch (_) {}
-      }
-
-      _updateState(_state.copyWith(status: DiaryStatus.success, entries: const [], dailyRatings: const {}, dailyMoods: const {}, currentStreak: 0, maxStreak: 0, lastRecordedDay: null));
-      await _repo.save([]);
-      await _dayRepo.clearAll();
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.remove('last_recorded_day');
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  void _recomputeStreak() {
-    if (_state.entries.isEmpty) {
-      _updateState(_state.copyWith(currentStreak: 0, maxStreak: 0, lastRecordedDay: null));
-      SharedPreferences.getInstance().then((prefs) => prefs.remove('last_recorded_day'));
+      final streak = DiaryStreak.calculate(entries, DateTime.now());
+      _publish(
+        state.copyWith(
+          status: DiaryStatus.success,
+          entries: entries.map(catalog.resolveEntry).toList(),
+          availableMoods: moods,
+          dailyRatings: {
+            for (final day in days.entries)
+              if (day.value.rating case final int rating) day.key: rating,
+          },
+          dailyMoods: {
+            for (final day in days.entries)
+              day.key: catalog.resolve(day.value.moods),
+          },
+          streak: streak,
+        ),
+      );
+    } catch (error) {
+      _publish(
+        state.copyWith(
+          status: DiaryStatus.error,
+          errorMessage: error.toString(),
+        ),
+      );
       return;
     }
 
-    final uniqueDays = <DateTime>{};
-    for (final e in _state.entries) {
-      uniqueDays.add(_dateOnly(e.date));
-    }
-    final days = uniqueDays.toList()..sort((a, b) => b.compareTo(a));
-    final lastRecordedDay = days.first;
+    await _updateReminders(reschedule: true);
+  });
 
-    final today = _dateOnly(DateTime.now());
-    int cur = 0;
-    DateTime? anchor;
-    if (days.contains(today)) {
-      anchor = today;
+  Future<void> upsertEntry(DiaryEntry entry) => _runInOrder(() async {
+    final editedEntry = MoodCatalog(availableMoods).resolveEntry(entry);
+    final index = entries.indexWhere((item) => item.path == entry.path);
+    final previousDate = index == -1 ? entry.date : entries[index].date;
+    final updatedEntries = entries.toList();
+    if (index == -1) {
+      updatedEntries.add(editedEntry);
     } else {
-      final yesterday = today.subtract(const Duration(days: 1));
-      if (days.contains(yesterday)) {
-        anchor = yesterday;
-      }
-    }
-    if (anchor != null) {
-      cur = 1;
-      var next = anchor.subtract(const Duration(days: 1));
-      while (days.contains(next)) {
-        cur += 1;
-        next = next.subtract(const Duration(days: 1));
-      }
-    } else {
-      cur = 0;
+      updatedEntries[index] = editedEntry.copyWith(id: entries[index].id);
     }
 
-    int best = 0;
-    int run = 0;
-    DateTime? prev;
-    for (final d in days.reversed) {
-      if (prev == null) {
-        run = 1;
-      } else if (d.difference(prev).inDays == 1) {
-        run += 1;
-      } else if (d == prev) {
-      } else {
-        if (run > best) best = run;
-        run = 1;
-      }
-      prev = d;
+    await _saveEntries(updatedEntries);
+    try {
+      await _refreshDays({diaryDay(previousDate), diaryDay(entry.date)});
+    } catch (error) {
+      debugPrint('Could not update recording day summary: $error');
     }
-    if (run > best) best = run;
+    await _updateReminders(cancelToday: true);
+  });
 
-    _updateState(_state.copyWith(currentStreak: cur, maxStreak: best, lastRecordedDay: lastRecordedDay));
+  Future<void> editEntry(String path, DiaryEntryEdit edit) =>
+      _runInOrder(() async {
+        final index = entries.indexWhere((entry) => entry.path == path);
+        if (index == -1) return;
 
-    SharedPreferences.getInstance().then((prefs) {
-      prefs.setString('last_recorded_day', lastRecordedDay.toIso8601String());
-    });
-  }
-
-  Future<void> _recomputeDailyAverageForDay(DateTime day) async {
-    final key = _keyFor(day);
-    final sameDay = _state.entries.where((e) => _keyFor(e.date) == key && (e.rating ?? 0) > 0).toList();
-
-    final newRatings = Map<String, int>.from(_state.dailyRatings);
-
-    if (sameDay.isEmpty) {
-      newRatings.remove(key);
-      await _dayRepo.clearRating(day);
-    } else {
-      final avg = (sameDay.map((e) => e.rating!).reduce((a, b) => a + b) / sameDay.length).round();
-      newRatings[key] = avg;
-      await _dayRepo.setRating(day, avg);
-    }
-
-    _updateState(_state.copyWith(dailyRatings: newRatings));
-  }
-
-  Future<void> _recomputeDailyMoodsForDay(DateTime day) async {
-    final key = _keyFor(day);
-    final sameDay = _state.entries.where((e) => _keyFor(e.date) == key).toList();
-
-    final allMoods = <String, Mood>{};
-    for (final entry in sameDay) {
-      if (entry.moods != null && entry.moods!.isNotEmpty) {
-        for (final mood in entry.moods!) {
-          allMoods[mood.id] = mood;
+        final entry = entries[index];
+        final date = edit.date ?? entry.date;
+        final title = edit.title.isEmpty && entry.title == null
+            ? null
+            : edit.title;
+        final description = edit.description.isEmpty ? null : edit.description;
+        final rating = edit.rating?.clamp(1, 5);
+        final moods = MoodCatalog(availableMoods).resolve(edit.moods);
+        final ratingChanged = rating != entry.rating;
+        final moodsChanged = !setEquals(moods.toSet(), {...?entry.moods});
+        final dayChanged = diaryDay(date) != diaryDay(entry.date);
+        final titleChanged = title != entry.title;
+        if (!titleChanged &&
+            description == entry.description &&
+            !ratingChanged &&
+            !moodsChanged &&
+            date == entry.date) {
+          return;
         }
-      }
+
+        final newPath = titleChanged
+            ? await _renameMedia(entry, title!)
+            : entry.path;
+        final updatedEntries = entries.toList()
+          ..[index] = entry.copyWith(
+            path: newPath,
+            date: date,
+            title: title,
+            description: () => description,
+            rating: () => rating,
+            moods: moods,
+          );
+        try {
+          await _saveEntries(updatedEntries);
+        } catch (_) {
+          if (newPath != path) await File(newPath).rename(path);
+          rethrow;
+        }
+        if (ratingChanged || moodsChanged || dayChanged) {
+          await _refreshDays(
+            {diaryDay(entry.date), diaryDay(date)},
+            updateRating: ratingChanged || dayChanged,
+            updateMoods: moodsChanged || dayChanged,
+          );
+        }
+        if (dayChanged) await _updateReminders();
+      });
+
+  Future<String> _renameMedia(DiaryEntry entry, String title) async {
+    if (entry.path.isEmpty ||
+        entries.any((item) => item.id != entry.id && item.path == entry.path)) {
+      return entry.path;
     }
+    final file = File(entry.path);
+    if (!await file.exists()) return entry.path;
 
-    final newMoods = Map<String, List<Mood>>.from(_state.dailyMoods);
-
-    if (allMoods.isEmpty) {
-      newMoods.remove(key);
-      await _dayRepo.setMoods(day, []);
-    } else {
-      final moodList = allMoods.values.toList();
-      newMoods[key] = moodList;
-      await _dayRepo.setMoods(day, moodList);
+    final stamp = DateFormat('yyyy-MM-dd_HH-mm-ss').format(entry.date);
+    final safeTitle = title
+        .replaceAll(RegExp(r'[^\w\- ]+'), '')
+        .replaceAll(' ', '_');
+    final candidate = p.join(
+      file.parent.path,
+      'diary_${stamp}_$safeTitle${p.extension(entry.path)}',
+    );
+    if (p.equals(candidate, entry.path)) return entry.path;
+    try {
+      final destination = await _storage.availableMediaPath(candidate);
+      return (await file.rename(destination)).path;
+    } on FileSystemException catch (error) {
+      debugPrint('Could not rename diary media: $error');
+      return entry.path;
     }
-
-    _updateState(_state.copyWith(dailyMoods: newMoods));
   }
 
-  Future<void> setDailyAverageRating(DateTime day, int rating) async {
-    final key = _keyFor(day);
-    final newRatings = Map<String, int>.from(_state.dailyRatings)..[key] = rating.clamp(1, 5);
-    _updateState(_state.copyWith(dailyRatings: newRatings));
-    await _dayRepo.setRating(day, rating.clamp(1, 5));
-  }
+  Future<bool> deleteByPath(String path) => _runInOrder(() async {
+    final index = entries.indexWhere((entry) => entry.path == path);
+    if (index == -1) return false;
+    final entry = entries[index];
+    try {
+      await _saveEntries(entries.toList()..removeAt(index));
+      await _removeUnusedMedia([entry]);
+      await _refreshDays({diaryDay(entry.date)});
+      await _updateReminders();
+      return true;
+    } catch (error) {
+      debugPrint('Could not delete diary entry: $error');
+      return false;
+    }
+  });
 
-  DiaryEntry _copyEntry(DiaryEntry entry, {String? path, DateTime? date, Object? thumbnailPath = _sentinel, int? durationMs, int? fileBytes, Object? title = _sentinel, Object? description = _sentinel, Object? rating = _sentinel, Object? moods = _sentinel, Object? lensDirection = _sentinel}) {
-    return DiaryEntry(
-      path: path ?? entry.path,
-      date: date ?? entry.date,
-      thumbnailPath: identical(thumbnailPath, _sentinel) ? entry.thumbnailPath : thumbnailPath as String?,
-      durationMs: durationMs ?? entry.durationMs,
-      fileBytes: fileBytes ?? entry.fileBytes,
-      title: identical(title, _sentinel) ? entry.title : title as String?,
-      description: identical(description, _sentinel) ? entry.description : description as String?,
-      rating: identical(rating, _sentinel) ? entry.rating : rating as int?,
-      moods: identical(moods, _sentinel) ? entry.moods : moods as List<Mood>?,
-      lensDirection: identical(lensDirection, _sentinel) ? entry.lensDirection : lensDirection as String?,
+  Future<bool> clearAll() => _runInOrder(() async {
+    final removedEntries = entries;
+    try {
+      await _saveEntries([]);
+      await _dayDataRepository.clearAll();
+      _publish(state.copyWith(dailyRatings: {}, dailyMoods: {}));
+      await _removeUnusedMedia(removedEntries);
+      await _updateReminders(reschedule: true);
+      return true;
+    } catch (error) {
+      debugPrint('Could not clear diary data: $error');
+      return false;
+    }
+  });
+
+  Future<bool> addMood({required String emoji, required String label}) =>
+      _runInOrder(() async {
+        final name = label.trim();
+        if (name.isEmpty) return false;
+
+        final mood = Mood(
+          id: Mood.createUniqueId(name, availableMoods),
+          emoji: _normalizeEmoji(emoji),
+          label: name,
+        );
+        final catalog = [...availableMoods, mood];
+        await _moodRepository.save(catalog);
+        _publish(state.copyWith(availableMoods: catalog));
+        return true;
+      });
+
+  Future<bool> updateMood({
+    required Mood original,
+    required String emoji,
+    required String label,
+  }) => _runInOrder(() async {
+    final name = label.trim();
+    if (name.isEmpty || !availableMoods.any((mood) => mood.id == original.id)) {
+      return false;
+    }
+    final updated = original.copyWith(
+      emoji: _normalizeEmoji(emoji),
+      label: name,
+    );
+    await _changeMood(
+      original.id,
+      (moods) => [
+        for (final mood in moods) mood.id == original.id ? updated : mood,
+      ],
+    );
+    return true;
+  });
+
+  Future<bool> deleteMood(String moodId) => _runInOrder(() async {
+    if (!availableMoods.any((mood) => mood.id == moodId)) return false;
+    await _changeMood(
+      moodId,
+      (moods) => moods.where((mood) => mood.id != moodId).toList(),
+    );
+    return true;
+  });
+
+  static String _normalizeEmoji(String emoji) =>
+      emoji.trim().isEmpty ? '??' : emoji.trim();
+
+  Future<void> _changeMood(
+    String id,
+    List<Mood> Function(List<Mood>) transform,
+  ) async {
+    bool containsMood(List<Mood> moods) => moods.any((mood) => mood.id == id);
+
+    final updatedCatalog = transform(availableMoods);
+    final updatedEntries = [
+      for (final entry in entries)
+        if (entry.moods case final List<Mood> moods when containsMood(moods))
+          entry.copyWith(moods: transform(moods))
+        else
+          entry,
+    ];
+    final updatedDailyMoods = Map<String, List<Mood>>.of(state.dailyMoods);
+    final changedDays = <String, DayData>{};
+    final storedDays = await _dayDataRepository.getAll();
+    for (final item in state.dailyMoods.entries.where(
+      (item) => containsMood(item.value),
+    )) {
+      final moods = transform(item.value);
+      updatedDailyMoods[item.key] = moods;
+      final stored = storedDays[item.key];
+      changedDays[item.key] = DayData(
+        rating: stored?.rating,
+        moods: moods,
+        inStreak: stored?.inStreak ?? false,
+      );
+    }
+
+    await _diaryRepository.save(updatedEntries);
+    await _dayDataRepository.saveAll(changedDays);
+    await _moodRepository.save(updatedCatalog);
+    _publish(
+      state.copyWith(
+        entries: updatedEntries,
+        availableMoods: updatedCatalog,
+        dailyMoods: updatedDailyMoods,
+      ),
     );
   }
 
-  List<Mood> _mergeCatalogWithDiscoveredMoods(List<Mood> catalog, List<DiaryEntry> entries, Iterable<DayData> dayData) {
-    final merged = <Mood>[...catalog];
+  Future<void> _saveEntries(List<DiaryEntry> updatedEntries) async {
+    updatedEntries.sort((left, right) => right.date.compareTo(left.date));
+    await _diaryRepository.save(updatedEntries);
+    _publish(
+      state.copyWith(
+        entries: updatedEntries,
+        streak: DiaryStreak.calculate(updatedEntries, DateTime.now()),
+      ),
+    );
+  }
 
-    void addIfMissing(Mood mood) {
-      if (!merged.any((existing) => existing.id == mood.id)) {
-        merged.add(mood);
+  Future<void> _refreshDays(
+    Set<DateTime> days, {
+    bool updateRating = true,
+    bool updateMoods = true,
+  }) async {
+    final dailyRatings = Map<String, int>.of(state.dailyRatings);
+    final dailyMoods = Map<String, List<Mood>>.of(state.dailyMoods);
+
+    for (final day in days) {
+      final key = diaryDayKey(day);
+      final dayEntries = entries.where(
+        (entry) => diaryDayKey(entry.date) == key,
+      );
+      final ratings = dayEntries
+          .map((entry) => entry.rating)
+          .whereType<int>()
+          .toList();
+      final rating = ratings.isEmpty
+          ? null
+          : (ratings.reduce((a, b) => a + b) / ratings.length).round();
+      final moods = {
+        for (final entry in dayEntries)
+          for (final mood in entry.moods ?? const <Mood>[]) mood.id: mood,
+      }.values.toList();
+
+      await _dayDataRepository.updateSummary(
+        day,
+        rating: updateRating ? () => rating : null,
+        moods: updateMoods ? moods : null,
+      );
+      if (updateRating) {
+        if (rating == null) {
+          dailyRatings.remove(key);
+        } else {
+          dailyRatings[key] = rating;
+        }
       }
+      if (updateMoods) dailyMoods[key] = moods;
     }
 
-    for (final entry in entries) {
-      for (final mood in entry.moods ?? const <Mood>[]) {
-        addIfMissing(mood);
+    _publish(
+      state.copyWith(dailyRatings: dailyRatings, dailyMoods: dailyMoods),
+    );
+  }
+
+  Future<void> _removeUnusedMedia(Iterable<DiaryEntry> removed) async {
+    Set<String> mediaPaths(Iterable<DiaryEntry> source) => {
+      for (final entry in source) ...[entry.path, ?entry.thumbnailPath],
+    };
+    for (final path in mediaPaths(removed).difference(mediaPaths(entries))) {
+      await _storage.deleteMediaFile(path);
+    }
+  }
+
+  Future<void> _updateReminders({
+    bool reschedule = false,
+    bool cancelToday = false,
+  }) async {
+    try {
+      await _notifications.updateLastRecordedDay(state.streak.lastRecordedDay);
+      if (reschedule) {
+        final settings = await _settingsRepository.load();
+        await _notifications.rescheduleIfNeeded(
+          settings.reminderEnabled,
+          settings.reminderHour,
+          settings.reminderMinute,
+        );
       }
-    }
-
-    for (final data in dayData) {
-      for (final mood in data.moods) {
-        addIfMissing(mood);
-      }
-    }
-
-    return merged;
-  }
-
-  DiaryEntry _syncEntryMoods(DiaryEntry entry, List<Mood> catalog) {
-    return _copyEntry(entry, moods: _syncMoodList(entry.moods ?? const [], catalog));
-  }
-
-  List<Mood> _syncMoodList(List<Mood> moods, List<Mood> catalog) {
-    final byId = {for (final mood in catalog) mood.id: mood};
-    final synced = <Mood>[];
-    for (final mood in moods) {
-      final resolved = byId[mood.id] ?? mood;
-      if (!synced.any((existing) => existing.id == resolved.id)) {
-        synced.add(resolved);
-      }
-    }
-    return synced;
-  }
-
-  DiaryEntry _replaceMoodInEntry(DiaryEntry entry, Mood updatedMood) {
-    if (entry.moods == null || entry.moods!.isEmpty) return entry;
-    final updatedMoods = entry.moods!.map((mood) => mood.id == updatedMood.id ? updatedMood : mood).toList();
-    return _copyEntry(entry, moods: updatedMoods);
-  }
-
-  DiaryEntry _removeMoodFromEntry(DiaryEntry entry, String moodId) {
-    if (entry.moods == null || entry.moods!.isEmpty) return entry;
-    final updatedMoods = entry.moods!.where((mood) => mood.id != moodId).toList();
-    return _copyEntry(entry, moods: updatedMoods);
-  }
-
-  Map<String, List<Mood>> _replaceMoodInDailyMap(Map<String, List<Mood>> source, Mood updatedMood) {
-    return {for (final entry in source.entries) entry.key: entry.value.map((mood) => mood.id == updatedMood.id ? updatedMood : mood).toList()};
-  }
-
-  Map<String, List<Mood>> _removeMoodFromDailyMap(Map<String, List<Mood>> source, String moodId) {
-    final updated = <String, List<Mood>>{};
-    for (final entry in source.entries) {
-      final filtered = entry.value.where((mood) => mood.id != moodId).toList();
-      if (filtered.isNotEmpty) {
-        updated[entry.key] = filtered;
-      }
-    }
-    return updated;
-  }
-
-  Future<void> _persistDailyMoodKeys(Iterable<String> keys, Map<String, List<Mood>> dailyMoodsMap) async {
-    for (final key in keys.toSet()) {
-      await _dayRepo.setMoods(_dateFromKey(key), dailyMoodsMap[key] ?? const []);
+      if (cancelToday) await _notifications.cancelTodayNotification();
+    } catch (error) {
+      debugPrint('Could not update diary reminders: $error');
     }
   }
 
-  DateTime _dateFromKey(String key) {
-    final parts = key.split('-');
-    if (parts.length != 3) return DateTime.now();
-    return DateTime(int.tryParse(parts[0]) ?? DateTime.now().year, int.tryParse(parts[1]) ?? DateTime.now().month, int.tryParse(parts[2]) ?? DateTime.now().day);
+  Future<T> _runInOrder<T>(Future<T> Function() operation) {
+    final result = _pendingOperation.then((_) => operation());
+    _pendingOperation = result.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return result;
   }
 
-  DateTime _dateOnly(DateTime d) => DateTime(d.year, d.month, d.day);
-  String _keyFor(DateTime d) {
-    final dd = _dateOnly(d);
-    return '${dd.year}-${dd.month.toString().padLeft(2, '0')}-${dd.day.toString().padLeft(2, '0')}';
+  void _publish(DiaryState updatedState) {
+    _state = updatedState;
+    if (!_disposed) notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
   }
 }

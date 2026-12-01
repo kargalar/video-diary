@@ -4,7 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:video_diary/core/di/recording_dependencies.dart';
 import 'package:video_diary/features/diary/data/diary_repository.dart';
 import 'package:video_diary/features/diary/recording/permission_gateway.dart';
-import 'package:video_diary/features/diary/recording/recording_recovery_service.dart';
+import 'package:video_diary/features/diary/recording/recording_media_reader.dart';
 import 'package:video_diary/features/diary/recording/video_segment_merger.dart';
 import 'package:video_diary/services/storage_service.dart';
 import 'package:video_diary/services/video_service.dart';
