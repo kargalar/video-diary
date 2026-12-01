@@ -34,14 +34,11 @@ class RecordingRecoveryReport {
 
 class RecordingRecoveryService {
   RecordingRecoveryService({
-    required RecordingSessionStore store,
-    required RecordingConsolidator consolidator,
-    required DiaryRepository diaryRepository,
-    required RecordingMediaProbe mediaProbe,
-  }) : _store = store,
-       _consolidator = consolidator,
-       _diaryRepository = diaryRepository,
-       _mediaProbe = mediaProbe;
+    required this._store,
+    required this._consolidator,
+    required this._diaryRepository,
+    required this._mediaProbe,
+  });
 
   final RecordingSessionStore _store;
   final RecordingConsolidator _consolidator;

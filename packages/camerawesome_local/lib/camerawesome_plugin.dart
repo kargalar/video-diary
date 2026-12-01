@@ -212,7 +212,7 @@ class CamerawesomePlugin {
         .toList();
   }
 
-  static Future<num?> getPreviewTexture(final int cameraPosition) {
+  static Future<num?> getPreviewTexture(int cameraPosition) {
     return CameraInterface().getPreviewTextureId(cameraPosition);
   }
 

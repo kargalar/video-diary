@@ -5,14 +5,11 @@ typedef RecordingLifecycleAction = Future<void> Function();
 
 class RecordingLifecycleController {
   RecordingLifecycleController({
-    required RecordingLifecycleCheck isRecording,
-    required RecordingLifecycleCheck shouldResume,
-    required RecordingLifecycleAction stopForBackground,
-    required RecordingLifecycleAction resumeRecording,
-  }) : _isRecording = isRecording,
-       _shouldResume = shouldResume,
-       _stopForBackground = stopForBackground,
-       _resumeRecording = resumeRecording;
+    required this._isRecording,
+    required this._shouldResume,
+    required this._stopForBackground,
+    required this._resumeRecording,
+  });
 
   final RecordingLifecycleCheck _isRecording;
   final RecordingLifecycleCheck _shouldResume;

@@ -11,8 +11,8 @@ class RecordingDiagnostics {
   const RecordingDiagnostics({
     required this.androidSdk,
     required this.deviceModel,
-    required RecordingDiagnosticSink sink,
-  }) : _sink = sink;
+    required this._sink,
+  });
 
   final int? androidSdk;
   final String deviceModel;

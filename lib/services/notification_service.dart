@@ -20,7 +20,7 @@ class NotificationService {
     const iOS = DarwinInitializationSettings();
     const windows = WindowsInitializationSettings(appName: 'Video Diary', appUserModelId: 'app.videodiary', guid: 'e0e87d60-3b0f-4ff2-8d85-0a9c8ebdb5a9');
     const initSettings = InitializationSettings(android: android, iOS: iOS, windows: windows);
-    await _plugin.initialize(initSettings);
+    await _plugin.initialize(settings: initSettings);
 
     // Ensure Android channel exists (some OEMs/Release builds can be picky)
     final androidPlugin = _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
@@ -57,7 +57,7 @@ class NotificationService {
 
     // Cancel all existing scheduled notifications first
     for (int i = 0; i < 7; i++) {
-      await _plugin.cancel(1001 + i);
+      await _plugin.cancel(id: 1001 + i);
     }
 
     final now = tz.TZDateTime.now(tz.local);
@@ -87,12 +87,26 @@ class NotificationService {
       // Only schedule future notifications
       if (scheduled.isAfter(now)) {
         try {
-          await _plugin.zonedSchedule(1001 + i, 'Video Diary', 'Don\'t forget to record today\'s video', scheduled, details, androidScheduleMode: AndroidScheduleMode.exact);
+          await _plugin.zonedSchedule(
+            id: 1001 + i,
+            title: 'Video Diary',
+            body: 'Don\'t forget to record today\'s video',
+            scheduledDate: scheduled,
+            notificationDetails: details,
+            androidScheduleMode: AndroidScheduleMode.exact,
+          );
           scheduledCount++;
         } catch (e) {
           // Fallback to inexact if exact fails (e.g., on systems with exact alarm restrictions)
           try {
-            await _plugin.zonedSchedule(1001 + i, 'Video Diary', 'Don\'t forget to record today\'s video', scheduled, details, androidScheduleMode: AndroidScheduleMode.inexact);
+            await _plugin.zonedSchedule(
+              id: 1001 + i,
+              title: 'Video Diary',
+              body: 'Don\'t forget to record today\'s video',
+              scheduledDate: scheduled,
+              notificationDetails: details,
+              androidScheduleMode: AndroidScheduleMode.inexact,
+            );
             scheduledCount++;
           } catch (_) {
             // Failed to schedule this notification
@@ -124,7 +138,7 @@ class NotificationService {
 
   /// Cancels the notification scheduled for today (ID `1001`)
   Future<void> cancelTodayNotification() async {
-    await _plugin.cancel(1001);
+    await _plugin.cancel(id: 1001);
   }
 
   Future<void> cancelAll() => _plugin.cancelAll();
@@ -142,12 +156,26 @@ class NotificationService {
 
     await _ensureAndroidPermissions();
     // Schedule for exact time (5 seconds from now)
-    await _plugin.cancel(9998);
+    await _plugin.cancel(id: 9998);
     try {
-      await _plugin.zonedSchedule(9998, 'Video Diary Test (Scheduled)', 'This notification was scheduled for 5 seconds from now', scheduled, details, androidScheduleMode: AndroidScheduleMode.exact);
+      await _plugin.zonedSchedule(
+        id: 9998,
+        title: 'Video Diary Test (Scheduled)',
+        body: 'This notification was scheduled for 5 seconds from now',
+        scheduledDate: scheduled,
+        notificationDetails: details,
+        androidScheduleMode: AndroidScheduleMode.exact,
+      );
     } catch (e) {
       // Fallback to inexact if exact fails
-      await _plugin.zonedSchedule(9998, 'Video Diary Test (Scheduled)', 'This notification was scheduled for 5 seconds from now', scheduled, details, androidScheduleMode: AndroidScheduleMode.inexact);
+      await _plugin.zonedSchedule(
+        id: 9998,
+        title: 'Video Diary Test (Scheduled)',
+        body: 'This notification was scheduled for 5 seconds from now',
+        scheduledDate: scheduled,
+        notificationDetails: details,
+        androidScheduleMode: AndroidScheduleMode.inexact,
+      );
     }
   }
 
@@ -160,7 +188,12 @@ class NotificationService {
     );
 
     await _ensureAndroidPermissions();
-    await _plugin.show(9999, 'Video Diary Test', 'This is a test notification. Your daily reminders are working!', details);
+    await _plugin.show(
+      id: 9999,
+      title: 'Video Diary Test',
+      body: 'This is a test notification. Your daily reminders are working!',
+      notificationDetails: details,
+    );
   }
 
   Future<Map<String, dynamic>> diagnostics() async {

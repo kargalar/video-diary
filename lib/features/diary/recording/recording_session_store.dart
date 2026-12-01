@@ -7,8 +7,7 @@ typedef RecordingRootProvider = Future<Directory> Function();
 
 /// Stores recording session manifests in the app’s private storage.
 class RecordingSessionStore {
-  RecordingSessionStore({required RecordingRootProvider rootProvider})
-    : _rootProvider = rootProvider;
+  RecordingSessionStore({required this._rootProvider});
 
   static const _manifestName = 'session.json';
   static const _temporaryManifestName = 'session.json.tmp';

@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:file_selector/file_selector.dart' show XTypeGroup, getSaveLocation;
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
@@ -112,16 +113,16 @@ class _ExportImportDialogState extends State<ExportImportDialog> {
       if (!mounted) return;
 
       if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
-        final savePath = await FilePicker.platform.saveFile(
-          dialogTitle: 'Save Backup File',
-          fileName: fileName,
-          type: FileType.custom,
-          allowedExtensions: const <String>['vdbackup', 'zip'],
+        final saveLocation = await getSaveLocation(
+          suggestedName: fileName,
+          acceptedTypeGroups: const [
+            XTypeGroup(label: 'Backup files', extensions: ['vdbackup', 'zip']),
+          ],
         );
 
-        if (savePath != null && savePath.isNotEmpty) {
+        if (saveLocation != null && saveLocation.path.isNotEmpty) {
           final tempFile = File(createdPath);
-          final destinationFile = File(savePath);
+          final destinationFile = File(saveLocation.path);
           await destinationFile.parent.create(recursive: true);
           _reportProgress(0.95, 'Saving backup file...');
           await _copyFileWithProgress(
@@ -184,16 +185,12 @@ class _ExportImportDialogState extends State<ExportImportDialog> {
 
   Future<void> _handleImport() async {
     try {
-      final result = await FilePicker.platform.pickFiles(
+      final selectedFile = await FilePicker.pickFile(
         type: FileType.custom,
         allowedExtensions: const <String>['vdbackup', 'zip'],
-        allowMultiple: false,
-        withData: false,
-        withReadStream: true,
       );
 
-      if (result == null || result.files.isEmpty) return;
-      final selectedFile = result.files.single;
+      if (selectedFile == null) return;
 
       if (!mounted) return;
       final importMode = await showDialog<_ImportChoice>(
@@ -264,9 +261,7 @@ class _ExportImportDialogState extends State<ExportImportDialog> {
     ExportImportProgressCallback? onProgress,
   }) async {
     final selectedPath = selected.path;
-    if (selectedPath != null &&
-        selectedPath.isNotEmpty &&
-        !selectedPath.startsWith('content://')) {
+    if (selectedPath != null && selectedPath.isNotEmpty) {
       final existing = File(selectedPath);
       if (await existing.exists()) {
         onProgress?.call(0.05, 'Backup file ready...');
@@ -285,19 +280,14 @@ class _ExportImportDialogState extends State<ExportImportDialog> {
       await tempFile.delete();
     }
 
-    final stream = selected.readStream;
-    if (stream == null) {
-      throw Exception('Selected backup file stream is unavailable.');
-    }
-
+    final totalBytes = selected.lengthSync();
     final sink = tempFile.openWrite();
     var copiedBytes = 0;
-    final totalBytes = selected.size;
     try {
-      await for (final chunk in stream) {
+      await for (final chunk in selected.readAsByteStream()) {
         sink.add(chunk);
         copiedBytes += chunk.length;
-        final progress = totalBytes > 0
+        final progress = totalBytes != null && totalBytes > 0
             ? 0.01 + (0.04 * (copiedBytes / totalBytes).clamp(0.0, 1.0))
             : 0.03;
         onProgress?.call(progress, 'Reading backup file...');

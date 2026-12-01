@@ -3,11 +3,7 @@ import 'package:hive_flutter/hive_flutter.dart';
 import '../model/diary_entry.dart';
 
 class DiaryRepository {
-  DiaryRepository({
-    Future<void> Function()? hiveInitializer,
-    String boxName = 'diary_entries',
-  }) : _hiveInitializer = hiveInitializer,
-       _boxName = boxName;
+  DiaryRepository({this._hiveInitializer, this._boxName = 'diary_entries'});
 
   final Future<void> Function()? _hiveInitializer;
   final String _boxName;

@@ -5,11 +5,7 @@ import 'recording_session_store.dart';
 import 'video_segment_merger.dart';
 
 class RecordingConsolidator {
-  RecordingConsolidator({
-    required RecordingSessionStore store,
-    required VideoSegmentMerger merger,
-  }) : _store = store,
-       _merger = merger;
+  RecordingConsolidator({required this._store, required this._merger});
 
   final RecordingSessionStore _store;
   final VideoSegmentMerger _merger;

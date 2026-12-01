@@ -17,7 +17,7 @@ class AwesomeFilterButton extends StatelessWidget {
     required this.state,
     this.theme,
     Widget Function()? iconBuilder,
-    final void Function()? onFilterTap,
+    void Function()? onFilterTap,
   })  : iconBuilder = iconBuilder ??
             (() {
               return AwesomeCircleWidget.icon(
